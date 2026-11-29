@@ -177,7 +177,9 @@ impl Accumulator {
         } else {
             None
         };
-        if let (Some(kind), Some(dir)) = (skipped.or(real_kind), self.direction) {
+        // Directory operations ("make directory", "set directory modification time") are not files.
+        let kind = skipped.or(real_kind).filter(|k| !k.contains("directory"));
+        if let (Some(kind), Some(dir)) = (kind, self.direction) {
             let counts = match dir {
                 Direction::Upload => &mut self.uploads,
                 Direction::Download => &mut self.downloads,
@@ -260,6 +262,16 @@ mod tests {
         assert_eq!(a.downloads.names, vec!["up.md"]);
         let r = run("resync-dry.log");
         assert_eq!((r.uploads.copies, r.downloads.copies), (3, 0));
+        // Directories are not counted as files.
+        let d = run("resync-dry-dirs.log");
+        assert_eq!(
+            (d.uploads.copies, d.downloads.copies),
+            (2, 1),
+            "{:?} {:?}",
+            d.uploads,
+            d.downloads
+        );
+        assert!(!d.uploads.names.contains(&".obsidian".to_string()));
     }
 
     #[test]

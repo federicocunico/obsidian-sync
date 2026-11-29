@@ -148,6 +148,8 @@ Why these flags:
 
 - `--conflict-resolve none` with `--conflict-loser num` keeps both versions as `note.conflict1.md` and `note.conflict2.md`. `--suffix-keep-extension` keeps them visible as notes in Obsidian. Together they meet the "never overwrite silently" requirement.
 - `--resilient --recover --max-lock 2m` gives automatic recovery from interruptions and stale locks (sync-engine spec: interrupted runs).
+- **Stale locks (decided during implementation).** With rclone v1.76.0, a run that finds an *expired* lock moves the listings to `*.lst-err` and then needs a resync, while a run that finds *no* lock recovers cleanly with `--recover`. Before every bisync run, the executor therefore deletes `*.lck` files in its own `--workdir`, under the engine lock. This is safe because the coordinator runs one job at a time and single-instance excludes a second app process. `--max-lock 2m` remains as a safety net for anything outside the launcher.
+- **Grace periods (decided during implementation).** rclone's own graceful SIGINT shutdown takes ~30 s plus finalization, so explicit cancel uses a 40 s grace, and Quit sends SIGINT 35 s before the end of its 60 s budget.
 - `--max-delete 50` is the mass-deletion guard.
 - `--resync-mode newer` matches the onboarding promise that "files present on both sides keep the newer version".
 
@@ -186,7 +188,7 @@ There are three layers of mutual exclusion, each covering a different failure:
 
 1. The coordinator actor handles ordering and coalescing.
 2. The runner's engine lock guarantees one rclone process even if a future code path bypasses the coordinator.
-3. `tauri-plugin-single-instance` plus bisync's own lock file in `--workdir` (with `--max-lock 2m`) cover a second app process or a crashed run.
+3. `tauri-plugin-single-instance` covers a second app process. Because of that guarantee, the executor removes bisync lock files left in its `--workdir` by a crashed or hard-killed run (see D5).
 
 *Alternative considered:* a bare `Mutex<()>` with `try_lock` in each caller. Rejected: it cannot express "queue exactly one follow-up", which the coalescing rules need, and it scatters policy across callers.
 

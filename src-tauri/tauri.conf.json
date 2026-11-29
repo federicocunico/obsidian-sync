@@ -29,7 +29,12 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["msi", "nsis", "dmg", "app"],
+    "targets": [
+      "msi",
+      "nsis",
+      "dmg",
+      "app"
+    ],
     "publisher": "federicocunico",
     "homepage": "https://github.com/federicocunico/obsidian-sync",
     "category": "Productivity",
@@ -44,6 +49,21 @@
     "resources": [],
     "macOS": {
       "minimumSystemVersion": "11.0"
+    },
+    "externalBin": [
+      "binaries/rclone"
+    ],
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": [
+        "https://github.com/federicocunico/obsidian-sync/releases/latest/download/latest.json"
+      ],
+      "pubkey": "",
+      "windows": {
+        "installMode": "passive"
+      }
     }
   }
 }

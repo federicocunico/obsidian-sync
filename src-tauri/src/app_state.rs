@@ -147,6 +147,19 @@ impl AppCore {
             })
             .await;
         res.map_err(|e| format!("Could not write the rclone configuration: {e}"))?;
+        // Debug builds only: end-to-end smoke tests point every profile at a local folder.
+        #[cfg(debug_assertions)]
+        if std::env::var_os("OGL_E2E_LOCAL_REMOTE").is_some() {
+            let text: String = self
+                .config
+                .read()
+                .unwrap()
+                .profiles
+                .iter()
+                .map(|p| format!("[{}]\ntype = local\n", p.section()))
+                .collect();
+            let _ = store::write_atomic(&self.paths.rclone_conf(), text.as_bytes());
+        }
         if let Some(c) = self.coord.get() {
             c.config_changed();
         }

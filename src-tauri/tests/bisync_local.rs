@@ -358,23 +358,15 @@ async fn graceful_cancel_mid_transfer_recovers_without_resync() {
     assert_eq!(std::fs::metadata(r.p2.join("big.bin")).unwrap().len(), BIG);
 }
 
-/// Crash / Windows TerminateProcess path: hard kill leaves the lock; the next run within
-/// `--max-lock 2m` is a TransientError, and after expiry the run recovers without resync.
-///
-/// Ignored pending a design decision: with rclone v1.76.0 the expired-lock path moves the
-/// listings to `*.lst-err` and every later run fails with "cannot find prior listings"
-/// (NeedsResync). See the PR description.
+/// Crash / Windows TerminateProcess path: a hard kill leaves bisync's lock behind. The
+/// launcher removes its own stale locks before the next run, which then recovers via
+/// `--recover` without a resync.
 #[tokio::test]
-#[ignore = "awaiting design decision on stale-lock handling after a hard kill (see PR)"]
-async fn hard_kill_mid_transfer_recovers_after_lock_expiry() {
+async fn hard_kill_mid_transfer_recovers_without_resync() {
     let r = rig();
     baseline(&r).await;
     tick().await;
     interrupt(&r, Duration::ZERO).await;
-    let s = run(&r, Job::Sync(SyncKind::Manual)).await;
-    assert_eq!(s.outcome, Outcome::TransientError, "{s:?}");
-    assert_eq!(s.cause.as_ref().unwrap().rule_id, "stale_lock");
-    tokio::time::sleep(Duration::from_secs(125)).await;
     let s = run(&r, Job::Sync(SyncKind::Manual)).await;
     assert!(s.outcome.is_success(), "{s:?}");
     assert_eq!(std::fs::metadata(r.p2.join("big.bin")).unwrap().len(), BIG);

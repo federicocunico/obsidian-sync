@@ -204,6 +204,8 @@ impl CoordinatorHandle {
         let _ = self.tx.send(Msg::ObsidianRunning(running));
     }
     pub fn set_paused(&self, reason: Option<PauseReason>) {
+        // Reflect it in the snapshot immediately so a UI refresh right after sees it.
+        self.status.write().unwrap().paused = reason;
         let _ = self.tx.send(Msg::SetPaused(reason));
     }
     pub fn config_changed(&self) {

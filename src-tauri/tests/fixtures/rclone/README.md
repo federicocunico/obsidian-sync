@@ -24,3 +24,6 @@ text rclone v1.76.0 emits for these provider responses (from the rclone source a
 API error bodies) and must be replaced with captured logs when the manual account checks run.
 
 Re-record every fixture whenever `rclone.version` changes.
+
+`resync-dry-dirs.log` was captured by the launcher itself (end-to-end smoke test, local remote): a
+resync dry-run where a new directory produces `make directory` skip lines.

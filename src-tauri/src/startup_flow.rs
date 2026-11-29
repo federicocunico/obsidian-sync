@@ -151,7 +151,12 @@ pub async fn boot(app: AppHandle, core: Arc<AppCore>) {
     }
     let loaded = store::load_config(&core.paths).unwrap_or(Loaded::Missing);
     if let Loaded::Ok(c) = &loaded {
-        *core.config.write().unwrap() = c.clone();
+        // Regenerate filters.txt and rclone.conf from config.json (keeping stored tokens), so
+        // a deleted or outdated generated file never breaks a run.
+        if let Err(e) = core.persist(c.clone(), None).await {
+            log::error!("could not regenerate generated config files: {e}");
+            *core.config.write().unwrap() = c.clone();
+        }
     }
     let state = store::load_state(&core.paths).unwrap_or_default();
     let fp = match &loaded {
@@ -199,15 +204,12 @@ pub async fn prelaunch_and_open(app: AppHandle, core: Arc<AppCore>) {
     let summary = match res {
         JobResult::Run(s) => s,
         JobResult::Rejected(r) => {
+            // Paused (needs resync, safety stop, settings changed…) or not configured: never
+            // open Obsidian automatically; the recovery screen explains what to do.
             log::warn!("pre-launch sync rejected: {r:?}");
-            match core.coord().status().last {
-                Some(s) => s,
-                None => {
-                    set_boot(&app, &core, Boot::Resident);
-                    show_route(&app, "#/recovery");
-                    return;
-                }
-            }
+            set_boot(&app, &core, Boot::Resident);
+            show_route(&app, "#/recovery");
+            return;
         }
         _ => return,
     };

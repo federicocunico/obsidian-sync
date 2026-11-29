@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "The main window may only listen to events and call the launcher's own commands. No fs, shell, dialog or opener access from the frontend.",
   "windows": ["main"],
-  "permissions": ["core:event:default"]
+  "permissions": ["core:event:default", "app-commands"]
 }

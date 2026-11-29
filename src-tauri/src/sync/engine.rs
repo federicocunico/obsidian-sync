@@ -194,6 +194,29 @@ impl<E: Engine, P: ContextProvider> EngineExecutor<E, P> {
                 });
             }
         });
+        // Any bisync lock in our workdir is stale here: the coordinator runs one job at a time
+        // and single-instance rules out a second app process. rclone v1.76 discards its
+        // listings when it finds an *expired* lock (forcing a resync), but recovers cleanly
+        // with --recover when the lock is simply gone, so remove it before running.
+        let workdir = sctx.workdir.clone();
+        let removed = self
+            .engine
+            .with_lock(move || remove_stale_locks(&workdir))
+            .await;
+        if !removed.is_empty() {
+            log::warn!("removed stale bisync lock(s) left by an interrupted run: {removed:?}");
+            let _ = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&log_path)
+                .and_then(|mut f| {
+                    std::io::Write::write_all(
+                        &mut f,
+                        format!("Removed stale lock(s) from an interrupted run: {removed:?}\n")
+                            .as_bytes(),
+                    )
+                });
+        }
         let out = self
             .engine
             .run(RunSpec {
@@ -308,6 +331,20 @@ impl<E: Engine, P: ContextProvider> EngineExecutor<E, P> {
             log_file,
         }
     }
+}
+
+/// Delete `*.lck` files in the bisync workdir. Must run under the engine lock.
+pub fn remove_stale_locks(workdir: &std::path::Path) -> Vec<String> {
+    let mut removed = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(workdir) {
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            if name.ends_with(".lck") && std::fs::remove_file(e.path()).is_ok() {
+                removed.push(name);
+            }
+        }
+    }
+    removed
 }
 
 /// Map a summary's cause for display, falling back to the outcome label.

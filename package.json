@@ -13,7 +13,7 @@
     "fetch-rclone": "node scripts/fetch-rclone.mjs"
   },
   "dependencies": {
-    "@tauri-apps/api": "2.13.0"
+    "@tauri-apps/api": "2.12.5"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

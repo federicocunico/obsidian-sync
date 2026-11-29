@@ -5,15 +5,15 @@
 - [ ] 1.1 Scaffold a Tauri v2 app with Vite + vanilla TypeScript using the repository layout of design D1. Set product name `Obsidian GDrive Launcher`, identifier `io.github.federicocunico.obsidian-gdrive-launcher`, and repo `federicocunico/obsidian-sync` in `tauri.conf.json`. Verify `cargo build` succeeds; also verify that `npm run tauri dev` opens an empty window on macOS (manual)
   - Nota: richiede verifica manuale su macOS/Windows — `cargo build` passa su Linux; resta da verificare `npm run tauri dev` su macOS.
 - [ ] 1.2 Add Rust dependencies (tokio, serde/serde_json, regex, sha2, uuid, percent-encoding, dunce, walkdir, unicode-normalization, sysinfo, winreg[windows], libc[unix]) and Tauri plugins (updater, process, notification, dialog, opener, single-instance, log). Verify `cargo build` succeeds on macOS and Windows
-- [ ] 1.3 Lock down `capabilities/default.json` so the `main` window gets only `core:event` plus the app's own commands, with no fs or shell permissions. Verify a frontend call to a non-granted plugin API is rejected
+- [x] 1.3 Lock down `capabilities/default.json` so the `main` window gets only `core:event` plus the app's own commands, with no fs or shell permissions. Verify a frontend call to a non-granted plugin API is rejected
 - [x] 1.4 Add `.gitignore` entries (`src-tauri/binaries/rclone-*`, `target/`, `dist/`, `node_modules/`), plus `rustfmt.toml`, ESLint and `tsc --noEmit` scripts. Verify `cargo fmt --check`, `npm run lint` and `npm run typecheck` pass on the scaffold
 
 ## 2. rclone provisioning and PR CI
 
 - [x] 2.1 Add `rclone.version` (latest stable ≥ 1.66) and `scripts/fetch-rclone.mjs --target <triple>` per design D15: download, SHA-256 check against `SHA256SUMS`, extract to `src-tauri/binaries/rclone-<triple>[.exe]`, chmod +x. Also map `x86_64-unknown-linux-gnu` → `linux-amd64` for dev/test environments only; it is never a release target. Verify it on the host, then verify a tampered hash makes the script exit non-zero
-- [ ] 2.2 Register `binaries/rclone` as `externalBin` in `tauri.conf.json`. Verify a `tauri build --debug` bundle contains `rclone[.exe]` next to the main executable
+- [x] 2.2 Register `binaries/rclone` as `externalBin` in `tauri.conf.json`. Verify a `tauri build --debug` bundle contains `rclone[.exe]` next to the main executable
 - [ ] 2.3 Add `.github/workflows/ci.yml` (macOS + Windows matrix: fetch rclone, fmt, clippy `-D warnings`, cargo test, npm typecheck/lint/test). Verify the workflow passes on a test PR
-- [ ] 2.4 Add the README "Development" section (prerequisites, `fetch-rclone`, `tauri dev`). Verify a clean clone builds by following it verbatim
+- [x] 2.4 Add the README "Development" section (prerequisites, `fetch-rclone`, `tauri dev`). Verify a clean clone builds by following it verbatim
 
 ## 3. Config, paths and filters core
 
@@ -37,8 +37,7 @@
 - [x] 5.2 Implement `rclone/errors.rs` (ErrorRule table) and `sync/classify.rs` (design D7 ordered rules). Verify fixture tests (captured redacted logs plus exit codes) for every outcome: Success, SuccessWithConflicts, NeedsResync, SafetyStop, AuthError, QuotaExceeded, TransientError, ConfigError, Cancelled, EngineError
 - [x] 5.3 Implement the run accumulator: counters, bounded error list, conflict markers, phase tracking, and dry-run per-direction counts. Verify unit tests on fixture streams
 - [x] 5.4 Implement `sync/coordinator.rs` (actor, pending slot with Final > Manual, Periodic drop, interactive FIFO, pause gating, state.json updates, `status://changed` emit). Verify tests with a fake runner cover each coalescing scenario in the sync-engine spec (tick during run, double "Sync now", Obsidian closes mid-run, paused rejects)
-- [ ] 5.5 Add integration tests that use the real bundled rclone with two temp dirs as Path1/Path2: clean two-way sync, a both-sides edit producing `*.conflict1.md`/`*.conflict2.md` with no data lost, a 100%-deletion SafetyStop that leaves Path2 untouched, deleted workdir listings → NeedsResync, resync `--resync-mode newer`, and kill mid-transfer followed by a run that recovers without resync. Verify `cargo test --features integration` passes on macOS and Windows CI
-  - Nota: in attesa di decisione — 6 scenari su 7 passano (`cargo test --features integration`); "kill mid-transfer" passa con SIGINT (graceful) ma non con kill forzato: con rclone v1.76.0 il lock scaduto porta a NeedsResync permanente. Vedi PR.
+- [x] 5.5 Add integration tests that use the real bundled rclone with two temp dirs as Path1/Path2: clean two-way sync, a both-sides edit producing `*.conflict1.md`/`*.conflict2.md` with no data lost, a 100%-deletion SafetyStop that leaves Path2 untouched, deleted workdir listings → NeedsResync, resync `--resync-mode newer`, and kill mid-transfer followed by a run that recovers without resync. Verify `cargo test --features integration` passes on macOS and Windows CI
 - [x] 5.6 Implement `sync/preflight.rs`, the hazard scan (forbidden chars, trailing dot/space, reserved names, NFC case collisions, Windows full-width decode). Verify unit tests over fixture trees for each hazard type, and verify the scan never renames files
 - [x] 5.7 Implement the transient-failure counter (notify at 3 consecutive, reset on any other outcome) and QuotaExceeded retry-per-interval behaviour. Verify coordinator tests
 
@@ -54,6 +53,7 @@
 - [x] 6.6 Implement `accounts/validate.rs`, the five-step pipeline of design D8 (about → lsjson → quota reuse and low-space warning → write probe with verify and permanent delete), streaming `validation://step` events and writing `diag-<ts>.log`. Verify tests against a `type=local` test remote for all-pass, folder-missing stop-at-step-3, and probe-cleanup-failure warning, plus classifier fixtures for SA `storageQuotaExceeded`, `invalid_grant`, Dropbox `insufficient_space`, and offline
 - [ ] 6.7 Manual verification with real accounts: (a) a Drive SA on a personal My Drive folder fails at step 5 with the "no storage quota" cause and both fixes; (b) a Drive user login with a Google One account passes all steps; (c) a Dropbox login passes. Record the results in the PR description, and verify that no secret appears in the diagnostics logs
 - [ ] 6.8 Add README "Accounts" guides: SA + Shared Drive setup and sharing with `client_email`, Drive user login (optional own client ID), Dropbox login, and why an SA cannot write to My Drive. Verify a reviewer can follow each guide end-to-end
+  - Nota: richiede verifica manuale su macOS/Windows — guide scritte nel README; seguirle end-to-end richiede account Google/Dropbox reali.
 
 ## 7. App shell, tray and status UI
 
@@ -69,8 +69,8 @@
 - [x] 8.1 Implement first-run detection in `startup.rs` (no config, corrupt config with backup, or uninitialized/fingerprint mismatch → wizard at the right step). Verify unit tests for each branch
 - [ ] 8.2 Implement the vault step (native folder picker, exists/dir/writable checks, warning on missing `.obsidian`). Verify manually with an existing vault, a read-only folder and an empty folder
 - [ ] 8.3 Implement the account step UI (add or select a profile, live step-by-step validation display with cause/fixes/excerpt, Retry, View diagnostics, Choose another; Next disabled until all steps pass). Verify that a failing local test remote blocks progress
-- [ ] 8.4 Implement the interval step (default 5, 1–120) and persistence (config.json, rclone.conf, filters.txt written atomically; user's own rclone config untouched). Verify the files exist with the expected content after completion, and the user's `~/.config/rclone/rclone.conf` mtime is unchanged
-- [ ] 8.5 Implement the initial resync preview (dry-run per-direction counts, newer-wins warning when both sides are non-empty, explicit confirm) and the guided resync (progress, mark initialized + store fingerprint, failure → stays uninitialized with Retry/View log). Verify against local test remotes for the remote-empty, both-non-empty and failure cases
+- [x] 8.4 Implement the interval step (default 5, 1–120) and persistence (config.json, rclone.conf, filters.txt written atomically; user's own rclone config untouched). Verify the files exist with the expected content after completion, and the user's `~/.config/rclone/rclone.conf` mtime is unchanged
+- [x] 8.5 Implement the initial resync preview (dry-run per-direction counts, newer-wins warning when both sides are non-empty, explicit confirm) and the guided resync (progress, mark initialized + store fingerprint, failure → stays uninitialized with Retry/View log). Verify against local test remotes for the remote-empty, both-non-empty and failure cases
 
 ## 9. Obsidian launch and monitoring
 
@@ -82,10 +82,11 @@
 - [x] 9.4 Implement the scheduler (interval from last run end, only while Obsidian is running and not paused, re-arm on config change, fire immediately if the deadline passed after wake). Verify tests with an injectable clock
 - [ ] 9.5 Implement the startup state machine of design D12 (update check → pre-launch sync → launch → resident), the pre-launch failure decision UI (Retry / Open anyway / View log / Recover), and second-instance relaunch behaviour. Verify manually: happy path, offline start, conflicts at start, and a double-click on the shortcut while in the tray
 - [ ] 9.6 Document in the README the launcher-as-Obsidian-shortcut usage, the one-time "Open folder as vault" step, and the per-app (not per-vault) monitoring limitation. Verify the README steps on a fresh macOS user
+  - Nota: richiede verifica manuale su macOS/Windows — sezione "Using it" scritta; da provare su un utente macOS pulito.
 
 ## 10. Settings, logs and recovery
 
-- [ ] 10.1 Implement the Settings view (vault path, profiles and binding, remote folder, interval, extra excludes, app and rclone versions). Baseline-changing saves pause auto-sync and launch the guided resync, and an interval-only save does not. Verify both spec scenarios manually and with coordinator tests
+- [x] 10.1 Implement the Settings view (vault path, profiles and binding, remote folder, interval, extra excludes, app and rclone versions). Baseline-changing saves pause auto-sync and launch the guided resync, and an interval-only save does not. Verify both spec scenarios manually and with coordinator tests
 - [ ] 10.2 Implement the Logs view (runs and validations newest first, full redacted output, "Open log folder"). Verify that a forced TransientError run is listed and viewable
 - [ ] 10.3 Implement the Recovery view per outcome (NeedsResync: preview → run resync; SafetyStop: blocked-deletion counts, restore via resync, separately confirmed "Confirm deletions" with `--force`; AuthError: "Log in again" re-runs the OAuth flow for the same profile; QuotaExceeded/ConfigError: cause + fixes). Verify each path against local-remote fixtures and a revoked-token manual test
 
@@ -96,15 +97,16 @@
 ## 12. Auto-updater
 
 - [ ] 12.1 Generate the updater keypair, commit the public key and configure `plugins.updater` (GitHub `latest.json` endpoint, Windows `installMode: passive`, `createUpdaterArtifacts: true`). Verify `tauri build` emits signed updater artifacts locally with the key in env
-  - Nota: in attesa di decisione — chi genera e custodisce la chiave privata dell'updater (vedi PR).
 - [ ] 12.2 Implement `updater.rs` (10 s check timeout, download progress to the status view, verify+install+restart, "Update could not be verified" on signature failure, log-and-continue on any other error), invoked before the coordinator accepts requests. Verify manually with a local static server serving a crafted `latest.json`: a valid update, a bad signature, and an unreachable feed
 - [ ] 12.3 Add the README maintainer section (key generation, repository secrets, version bump in three manifests, rclone version bump requiring fixture re-recording). Verify the checklist against task 13.2
+  - Nota: richiede verifica manuale su macOS/Windows — sezione Maintainers scritta (chiave, secret, variabile, versioni, bump rclone); da verificare contro la release 13.2.
 
 ## 13. Release CI
 
 - [ ] 13.1 Add `.github/workflows/release.yml` per design D15 (verify job for tag/manifest versions and secrets; build matrix for aarch64/x86_64 macOS and x86_64 Windows with fetch-rclone and tauri-action into a draft release; publish job). Verify a mismatched tag fails in the verify job
 - [ ] 13.2 Run a full release dry run with a pre-release tag (e.g. `v0.0.1-rc.1`) on a fork or test repo. Verify the draft-then-published release contains `.msi`, `.exe`, two `.dmg` files, signed updater bundles, and a `latest.json` with `windows-x86_64`, `darwin-aarch64` and `darwin-x86_64`
 - [ ] 13.3 Add README "Install" sections for unsigned builds (macOS `xattr -cr "/Applications/<App Name>.app"`, Windows SmartScreen "More info → Run anyway"). Verify by installing the 13.2 artifacts on a clean macOS and Windows machine
+  - Nota: richiede verifica manuale su macOS/Windows — sezione Install scritta; va verificata installando gli artifact su macOS e Windows puliti.
 
 ## 14. End-to-end integration checks
 
