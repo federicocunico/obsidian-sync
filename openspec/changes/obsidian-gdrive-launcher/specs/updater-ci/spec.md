@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Tells users when a newer launcher version is published on GitHub Releases, so they can download and run the new installer themselves; the launcher never installs updates on its own. It also defines the CI pipelines that build and publish the Windows and macOS installers together with their bundled sync engine and the project's OAuth clients.
+Tells users when a newer launcher version is published on GitHub Releases, so they can download and run the new installer themselves; the launcher never installs updates on its own. It also defines the CI pipelines that build and publish the Windows and macOS installers together with their bundled sync engine.
 
 ## ADDED Requirements
 
@@ -33,7 +33,7 @@ The version check SHALL time out after 10 seconds, SHALL run in the background w
 - **THEN** the link is not opened
 
 ### Requirement: Release pipeline on version tag
-Pushing a git tag matching `v*` SHALL trigger a CI pipeline. It SHALL build installers for Windows x64 (`.msi` and NSIS `.exe`) and macOS Apple Silicon and Intel (`.dmg`), embed the project's OAuth clients from repository secrets, and publish a GitHub Release only after every build succeeded.
+Pushing a git tag matching `v*` SHALL trigger a CI pipeline. It SHALL build installers for Windows x64 (`.msi` and NSIS `.exe`) and macOS Apple Silicon and Intel (`.dmg`) and publish a GitHub Release only after every build succeeded.
 
 #### Scenario: Tag push
 - **GIVEN** a commit is tagged `v1.3.0` and the tag is pushed
@@ -45,10 +45,10 @@ Pushing a git tag matching `v*` SHALL trigger a CI pipeline. It SHALL build inst
 - **WHEN** the pipeline runs
 - **THEN** the pipeline fails before building, with an error describing the mismatch
 
-#### Scenario: Google OAuth client not configured
-- **GIVEN** the Google OAuth client secrets are not configured
+#### Scenario: No secrets required
+- **GIVEN** the repository has no secrets besides the automatic GitHub token
 - **WHEN** the pipeline runs
-- **THEN** the release is still built, the pipeline shows a warning, and the resulting launcher asks users for their own OAuth client before Google login
+- **THEN** the installers are built and published, and they contain no OAuth secret or signing key
 
 ### Requirement: Pinned and verified sync engine provisioning
 The build SHALL bundle a specific pinned rclone version for each target platform. The pinned version is recorded in the repository. The build SHALL verify the downloaded rclone archive's SHA-256 checksum against the official published checksums, and SHALL fail on any mismatch.
@@ -72,7 +72,7 @@ Every pull request and push to the default branch SHALL run formatting checks, l
 - **THEN** the Windows job fails and the PR shows a failed check
 
 ### Requirement: Unsigned distribution documentation
-Because v1 installers are not code-signed or notarized, the README SHALL document how to install on macOS (including the `xattr -cr` command for the installed app) and how to get past Windows SmartScreen. It SHALL also explain how maintainers create the Google OAuth client (and optionally a Dropbox app) and store it in repository secrets.
+Because v1 installers are not code-signed or notarized, the README SHALL document how to install on macOS (including the `xattr -cr` command for the installed app) and how to get past Windows SmartScreen. It SHALL also explain how each user creates their own Google OAuth client (and optionally a Dropbox app) for browser login.
 
 #### Scenario: macOS first install
 - **GIVEN** a user downloads the `.dmg` and macOS reports the app as damaged or from an unidentified developer

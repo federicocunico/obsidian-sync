@@ -90,7 +90,7 @@ Writes happen only while holding the engine lock (D5), so they never race rclone
 Section contents by profile kind:
 
 - **Drive SA:** `type=drive`, `scope=drive`, `service_account_file=<credentials path>`, `root_folder_id=<id>`, optional `team_drive=<shared drive id>`, `skip_gdocs=true`.
-- **Drive OAuth:** `type=drive`, `scope=drive.file`, `token=<json>`, `client_id`/`client_secret` (the user's own client if set, otherwise the project's client embedded at build time; never rclone's shared Google client, which rclone retires in 2026), `skip_gdocs=true`. Targets are paths: with `drive.file` the launcher sees only the files and folders it created.
+- **Drive OAuth:** `type=drive`, `scope=drive.file`, `token=<json>`, `client_id`/`client_secret` (the user's own Desktop OAuth client, required; no client is embedded in the app and rclone's shared Google client, retired by rclone in 2026, is never used), `skip_gdocs=true`. Targets are paths: with `drive.file` the launcher sees only the files and folders it created.
 - **Dropbox OAuth:** `type=dropbox`, `token=<json>`, optional `client_id`/`client_secret`.
 
 The remote target string becomes `p_<id>:` when the target is the root folder ID, or `p_<id>:<path>` for a path target.
@@ -101,7 +101,7 @@ Every rclone invocation passes `--config <app_config_dir>/rclone.conf` explicitl
 
 The flow, with a 5-minute deadline and a cancel handle:
 
-1. The runner spawns `rclone authorize <drive|dropbox> <base64 JSON blob> --auth-no-open-browser`. The blob carries the OAuth client and, for Drive, `"scope": "drive.file"` (verified against the consent URL rclone v1.76.0 generates). The blob is redacted from logs like any secret.
+1. The runner spawns `rclone authorize <drive|dropbox> <base64 JSON blob> --auth-no-open-browser`. The blob carries the user's OAuth client and, for Drive, `"scope": "drive.file"` (verified against the consent URL rclone v1.76.0 generates). The blob is redacted from logs like any secret.
 2. The parser watches stderr for the `http://127.0.0.1:53682/auth?state=…` URL.
 3. Rust opens that URL with `tauri-plugin-opener`, and the UI shows "Waiting for browser login…".
 4. After consent, rclone prints the token JSON between the markers `Paste the following into your remote machine --->` and `<---End paste`. The parser extracts it and never logs it.
@@ -356,8 +356,8 @@ It then downloads `https://downloads.rclone.org/v<ver>/rclone-v<ver>-<os>-<arch>
 
 **`release.yml`** runs on `push: tags: ['v*']`:
 
-1. **verify** job: the tag equals the `version` in `tauri.conf.json`, `Cargo.toml` and `package.json`. Missing OAuth client secrets only produce a warning.
-2. **build** matrix: `{macos-latest, aarch64-apple-darwin}`, `{macos-latest, x86_64-apple-darwin}` (cross-compiled) and `{windows-latest, x86_64-pc-windows-msvc}`. Steps: rust target, rust cache, `npm ci`, fetch rclone for the target, then `tauri-apps/tauri-action` with `tagName: ${{ github.ref_name }}`, `releaseDraft: true`, `args: --target <triple>`, and env `GITHUB_TOKEN` plus `OGL_GOOGLE_CLIENT_ID`/`OGL_GOOGLE_CLIENT_SECRET` and optional `OGL_DROPBOX_APP_KEY`/`OGL_DROPBOX_APP_SECRET`, embedded with `option_env!`. tauri-action uploads the installers.
+1. **verify** job: the tag equals the `version` in `tauri.conf.json`, `Cargo.toml` and `package.json`. No secrets are required.
+2. **build** matrix: `{macos-latest, aarch64-apple-darwin}`, `{macos-latest, x86_64-apple-darwin}` (cross-compiled) and `{windows-latest, x86_64-pc-windows-msvc}`. Steps: rust target, rust cache, `npm ci`, fetch rclone for the target, then `tauri-apps/tauri-action` with `tagName: ${{ github.ref_name }}`, `releaseDraft: true`, `args: --target <triple>`, and env `GITHUB_TOKEN`; no other secret. tauri-action uploads the installers.
 3. **publish** job: after all builds succeed, flip the draft to published. Users never see a partial release.
 
 *Alternative considered:* a single macOS universal `.dmg`. Rejected: rclone ships per-arch binaries, so we would need a `lipo` step for the sidecar. Two `.dmg` files are simpler, and the updater handles `darwin-aarch64` and `darwin-x86_64` natively.
@@ -371,8 +371,8 @@ It then downloads `https://downloads.rclone.org/v<ver>/rclone-v<ver>-<os>-<arch>
 - **[Google Drive allows duplicate names in one folder]** → A dedicated error rule maps rclone's duplicate warnings to guidance about cleaning up with `rclone dedupe`, which the user runs manually (documented in the README). The launcher never deduplicates on its own.
 - **[OAuth refresh tokens and SA keys stored in plaintext files]** → Files have user-only permissions and are redacted from all logs. Keychain-backed encryption of `rclone.conf` (`RCLONE_CONFIG_PASS`) is deferred: unsigned macOS builds change their code signature on every update, which would trigger repeated Keychain access prompts.
 - **[Port 53682 already in use during OAuth]** → An error rule maps it to "Close other rclone logins or apps using port 53682 and retry".
-- **[rclone's shared Google client is rate-limited and retired by rclone during 2026]** → Not used. Google login uses the project's own Desktop OAuth client with the non-sensitive `drive.file` scope (no Google verification; the consent screen must be "In production", because "Testing" expires refresh tokens after 7 days). Users can still enter their own client.
-- **[`drive.file` only sees launcher-created files]** → A vault uploaded to Drive by another tool is invisible; the README tells users to start from the local copy. Every machine uses the same account and path, so all files were created by the same OAuth client.
+- **[rclone's shared Google client is rate-limited and retired by rclone during 2026]** → Not used. Each user creates their own Desktop OAuth client (README guide, also summarised in the login form) with the non-sensitive `drive.file` scope (no Google verification; the consent screen must be "In production", because "Testing" expires refresh tokens after 7 days). Users can still enter their own client.
+- **[`drive.file` only sees launcher-created files]** → A vault uploaded to Drive by another tool is invisible; the README tells users to start from the local copy. Every machine uses the same account, the same OAuth client and the same path.
 - **[Monitoring is per application, not per vault]** → If Obsidian keeps running with another vault, the final sync is deferred until the app exits, but periodic sync still runs. This is documented in the README.
 - **[Windows termination is a hard kill]** → `--recover` repairs the state on the next run, and quit waits for the run to finish first whenever possible.
 - **[Unsigned builds: Gatekeeper, SmartScreen, suppressed notifications]** → The README documents the workarounds. In-app status and banners make notifications non-essential.
@@ -381,7 +381,7 @@ It then downloads `https://downloads.rclone.org/v<ver>/rclone-v<ver>-<os>-<arch>
 ## Migration Plan
 
 - **Greenfield**, so there is no data migration. `config.json` and `state.json` carry `schema_version` from day one. The loader applies forward migrations step by step and backs up the previous file before rewriting.
-- **First release:** create the Google OAuth client and store it in repository secrets (README, Maintainers), then tag `v0.1.0`.
+- **First release:** tag `v0.1.0`; no repository secrets are needed.
 - **Rollback:** fixes ship as a higher version, announced by the in-app banner. Users can always reinstall an older installer manually. Their config and vault state live outside the app bundle and survive.
 
 ## Open Questions

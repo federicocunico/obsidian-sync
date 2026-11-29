@@ -56,7 +56,7 @@ export interface Config {
   sync: { interval_min: number; extra_excludes: string[] };
   profiles: Profile[];
 }
-export interface ProfilesDto { profiles: Profile[]; bound: string | null; pending_vault: string | null; google_login_ready: boolean }
+export interface ProfilesDto { profiles: Profile[]; bound: string | null; pending_vault: string | null }
 
 export type Step = "config" | "connect" | "target" | "quota" | "write_probe";
 export type StepStatus = "running" | "passed" | "warning" | "not_reported" | "failed" | "not_run";

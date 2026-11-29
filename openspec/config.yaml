@@ -9,7 +9,7 @@ context: |
   - Dropbox via OAuth user login.
   Every account must pass a step-by-step write/quota validation before use; failures are logged per step with cause.
   Updates: no automatic install; the app checks GitHub Releases and shows a "new version" banner linking to the installer.
-  Browser login: Google via the project's own OAuth client (drive.file scope, never rclone's retiring shared client); Dropbox via the project's app or rclone's.
+  Browser login: each user brings their own OAuth client (Google: Desktop app, drive.file scope; never rclone's retiring shared client). No secrets are embedded in the app. Dropbox: user's own app or rclone's.
   CI/CD: GitHub Actions building native installers (.msi/.exe for Windows, .dmg for macOS) on git tag push.
   Key constraints:
   - Must run cleanly in the System Tray (Windows & macOS).

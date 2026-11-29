@@ -191,8 +191,6 @@ pub struct ProfilesDto {
     pub profiles: Vec<Profile>,
     pub bound: Option<String>,
     pub pending_vault: Option<String>,
-    /// Google browser login works without the user's own OAuth client in this build.
-    pub google_login_ready: bool,
 }
 
 #[tauri::command]
@@ -202,7 +200,6 @@ pub fn list_profiles(core: Core<'_>) -> ProfilesDto {
         bound: profiles::bound_profile_id(&cfg).map(String::from),
         profiles: cfg.profiles,
         pending_vault: core.pending_vault.lock().unwrap().clone(),
-        google_login_ready: crate::accounts::oauth_clients::login_ready(ProfileKind::DriveOauth),
     }
 }
 
@@ -258,11 +255,9 @@ pub async fn start_oauth(app: AppHandle, core: Core<'_>, input: OauthInput) -> R
             .as_ref()
             .and_then(|p| profiles::load_client(&core.paths, &p.id)),
     };
-    let client = custom
-        .clone()
-        .or_else(|| crate::accounts::oauth_clients::bundled(kind));
-    if kind == ProfileKind::DriveOauth && client.is_none() {
-        return Err(crate::accounts::oauth_clients::GOOGLE_NOT_CONFIGURED.into());
+    let client = custom.clone();
+    if crate::accounts::oauth_clients::requires_own_client(kind) && client.is_none() {
+        return Err(crate::accounts::oauth_clients::GOOGLE_CLIENT_REQUIRED.into());
     }
     let (handle, rx) = CancelHandle::new();
     *core.oauth.lock().unwrap() = Some(handle.clone());

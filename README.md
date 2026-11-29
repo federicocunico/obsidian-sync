@@ -21,7 +21,7 @@ the last sync status, **Sync now**, **Open Obsidian**, **Settings**, **Logs** an
 - [Accounts](#accounts)
 - [Troubleshooting](#troubleshooting)
 - [Development](#development)
-- [Maintainers: releases and secrets](#maintainers-releases-and-secrets)
+- [Maintainers: releases](#maintainers-releases)
 
 ## Install
 
@@ -97,27 +97,50 @@ diagnostics log (**Logs** in the tray).
 
 ### Google Drive – user login (recommended)
 
-1. In the wizard (or Settings → Accounts) choose **Google Drive – user login** and click
-   **Log in with browser**.
-2. Sign in with your Google account in the browser page that opens and allow access.
-   Waiting times out after 5 minutes.
+Google login uses **your own** Google OAuth client: nothing is shared between users and no
+secret is built into the app. You create it once (about 10 minutes, free), then log in with the
+browser like any other app.
+
+**Create your OAuth client (once):**
+
+1. Open [Google Cloud Console](https://console.cloud.google.com/) with your Google account and
+   create a project (any name, e.g. `obsidian-launcher`).
+2. **APIs & Services → Library**: enable **Google Drive API**.
+3. **Google Auth Platform → Branding** (OAuth consent screen): app name, your email as support
+   and developer contact. Audience: **External**.
+4. **Google Auth Platform → Data access**: add only the scope
+   `https://www.googleapis.com/auth/drive.file`. It is a non-sensitive scope, so Google requires
+   no verification.
+5. **Google Auth Platform → Audience**: click **Publish app** so the status is **In
+   production**. Do not leave it in *Testing*: in Testing, Google expires the login after 7
+   days.
+6. **Google Auth Platform → Clients → Create client**, type **Desktop app**. Copy the **client
+   ID** and **client secret**.
+
+**Log in:**
+
+1. In the wizard (or Settings → Accounts) choose **Google Drive – user login**, paste the client
+   ID and secret, and click **Log in with browser**.
+2. Sign in with your Google account in the page that opens and allow access. Waiting times out
+   after 5 minutes.
 3. Enter the remote folder as a path under My Drive, for example `Obsidian/MyVault`. The
    launcher creates it.
 
-Files use your own Drive / Google One storage.
+Files use your own Drive / Google One storage. The client ID and secret are stored only on your
+computer, in the launcher's config folder with user-only permissions; use the same client on
+all your machines.
 
-The launcher asks only for the `drive.file` permission: it can see and change **only the files
-it created itself**, never the rest of your Drive. Consequences:
+The launcher asks only for `drive.file`: it can see and change **only the files it created
+itself**, never the rest of your Drive. So:
 
 - Keep the vault in its local folder the first time: the initial sync uploads it. A vault that
   was uploaded to Drive by another tool (e.g. Google Drive for desktop) is not visible to the
   launcher; download it locally first, then run the initial sync into a new remote folder.
 - Every machine logs in with the same Google account and uses the same remote path.
 
-Official releases include the project's own Google OAuth client, so there is nothing to
-configure. If a build does not (the login form says so), create your own client as described
-in [Maintainers → Google login](#google-login-oauth-client) and paste its ID and secret into the
-login form.
+Why not a ready-made client: rclone's shared Google client is being retired by rclone during
+2026, and a client shared by all users would mean a secret built into the app. With your own
+client nothing depends on a third party.
 
 ### Google Drive – Service Account + Shared Drive (Google Workspace)
 
@@ -142,9 +165,17 @@ delete the downloaded file.
 
 ### Dropbox
 
-Choose **Dropbox**, click **Log in with browser**, sign in to Dropbox in the browser page that
-opens and allow access, then enter the folder path, e.g. `/Obsidian/MyVault` (the launcher
-offers to create it). Your Dropbox password is never entered in the launcher.
+Choose **Dropbox**, click **Log in with browser**, sign in to Dropbox in the page that opens and
+allow access, then enter the folder path, e.g. `/Obsidian/MyVault` (the launcher offers to
+create it). Your Dropbox password is never entered in the launcher.
+
+By default the login uses rclone's Dropbox app, which follows Dropbox's current model (scoped
+access, short-lived tokens with offline refresh). To use **your own** Dropbox app instead:
+create a **Scoped access** app with **Full Dropbox** access at
+[dropbox.com/developers/apps](https://www.dropbox.com/developers/apps), enable the permissions
+`files.metadata.write`, `files.content.write`, `files.content.read`, `sharing.write` and
+`account_info.read`, add the redirect URI `http://localhost:53682/`, and paste its app key and
+secret under **Advanced: use your own Dropbox app** when logging in.
 
 ### Where things are stored
 
@@ -209,53 +240,13 @@ classification, `accounts/` profiles, login and validation, `obsidian/` integrat
 `update_check.rs`, `commands.rs`), `src/` (TypeScript UI), `scripts/`, `.github/workflows/`. The
 design and specs are in `openspec/`.
 
-## Maintainers: releases and secrets
+## Maintainers: releases
 
 Releases are built by `.github/workflows/release.yml` when a tag `v*` is pushed. It checks that
 the tag matches the version in all three manifests, builds the Windows (`.msi`, `.exe`) and
 macOS (two `.dmg`) installers, uploads them to a **draft** release, and publishes the release
-only when every build succeeded. There is no update signing: the app only links to the new
-installer on GitHub and the user runs it.
-
-### Google login (OAuth client)
-
-Browser login to Google Drive needs an OAuth client owned by the project. rclone's shared
-Google client is being retired by rclone during 2026, so the launcher never uses it. One-time
-setup (about 10 minutes, free):
-
-1. Open [Google Cloud Console](https://console.cloud.google.com/), create a project (e.g.
-   `obsidian-gdrive-launcher`).
-2. **APIs & Services → Library**: enable **Google Drive API**.
-3. **Google Auth Platform → Branding** (OAuth consent screen): app name, support email and
-   developer contact. Audience: **External**.
-4. **Google Auth Platform → Data access**: add the scope
-   `https://www.googleapis.com/auth/drive.file` only. It is a *non-sensitive* scope, so the app
-   needs no Google verification or security assessment.
-5. **Google Auth Platform → Audience**: click **Publish app** so the status is **In
-   production**. Do not leave it in *Testing*: in Testing, Google expires refresh tokens after 7
-   days and only listed test users can log in.
-6. **Google Auth Platform → Clients → Create client**: type **Desktop app**. Copy the client ID
-   and client secret. Desktop clients use the loopback redirect (`http://127.0.0.1:53682/`)
-   that rclone uses; nothing else to configure.
-7. In GitHub open **Settings → Secrets and variables → Actions → Secrets** and add:
-   - `OGL_GOOGLE_CLIENT_ID`: the client ID
-   - `OGL_GOOGLE_CLIENT_SECRET`: the client secret
-
-The next release embeds them. Google treats the secret of a desktop client as not
-confidential (it ships inside every installed app); keeping it in GitHub secrets just keeps it
-out of the repository. If the secrets are missing, the release still builds, the `verify` job
-prints a warning, and Google login asks users for their own client.
-
-### Dropbox login (optional own app)
-
-Without configuration the launcher uses rclone's Dropbox app, which uses Dropbox's current
-model (scoped access, short-lived tokens with offline refresh). To use your own app instead:
-create a **Scoped access** app at [dropbox.com/developers/apps](https://www.dropbox.com/developers/apps)
-with **Full Dropbox** access, enable the permissions rclone requests (`files.metadata.write`,
-`files.content.write`, `files.content.read`, `sharing.write`, `account_info.read`), add the
-redirect URI
-`http://localhost:53682/`, apply for production when you need more than 500 users, then add the
-secrets `OGL_DROPBOX_APP_KEY` and `OGL_DROPBOX_APP_SECRET`.
+only when every build succeeded. No repository secret is needed (only the automatic
+`GITHUB_TOKEN`): the app contains no OAuth secret and no update-signing key.
 
 ### Cutting a release
 

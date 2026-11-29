@@ -87,12 +87,12 @@ For Google Drive user-login and Dropbox profiles, the system SHALL open the prov
 - **THEN** the outcome is reported as an authentication failure with a "Log in again" action that re-runs the login for the same profile
 
 ### Requirement: Login mechanisms that are not deprecated
-Browser login SHALL NOT depend on deprecated or retiring mechanisms. Google login SHALL use the project's own OAuth client (embedded at build time) or the user's own client, never rclone's shared Google client, and SHALL request only the non-sensitive `drive.file` scope. Dropbox login SHALL use the project's own app when configured, otherwise rclone's Dropbox app.
+Browser login SHALL NOT depend on deprecated or retiring mechanisms, and the application SHALL NOT embed any OAuth client secret. Google login SHALL use the user's own OAuth client (entered at login and stored only in the app's config directory), never rclone's shared Google client, and SHALL request only the non-sensitive `drive.file` scope. Dropbox login SHALL use the user's own app when entered, otherwise rclone's Dropbox app.
 
-#### Scenario: Google login without an embedded client
-- **GIVEN** a build without the project's Google OAuth client
-- **WHEN** the user starts a Google Drive login without entering their own client
-- **THEN** the login does not start and the user is told to enter their own OAuth client (with a pointer to the README)
+#### Scenario: Google login without the user's client
+- **GIVEN** the user chose Google Drive login
+- **WHEN** they start the login without entering a client ID and secret
+- **THEN** the login does not start and the form explains how to create a Desktop OAuth client (with a link to the full guide)
 
 #### Scenario: Minimal Google permission
 - **GIVEN** the user starts a Google Drive login

@@ -14,7 +14,7 @@ export interface AccountsOptions {
 }
 
 export function accountsView(root: HTMLElement, opts: AccountsOptions): () => void {
-  let data: ProfilesDto = { profiles: [], bound: null, pending_vault: null, google_login_ready: true };
+  let data: ProfilesDto = { profiles: [], bound: null, pending_vault: null };
   let selected: string | null = null;
   let report: ValidationReport | null = null;
   let live: StepResult[] = [];
@@ -173,16 +173,28 @@ export function accountsView(root: HTMLElement, opts: AccountsOptions): () => vo
           button("Cancel", () => { adding = null; render(); })),
       );
     }
-    const cid = h("input", { type: "text", placeholder: "Client ID (optional)" });
-    const csec = h("input", { type: "password", placeholder: "Client secret (optional)" });
+    const google = kind === "drive_oauth";
+    const cid = h("input", { type: "text", placeholder: google ? "Client ID (….apps.googleusercontent.com)" : "App key (optional)" });
+    const csec = h("input", { type: "password", placeholder: google ? "Client secret" : "App secret (optional)" });
     return h("section", { class: "card" },
       h("h3", {}, S.kinds[kind]),
       h("label", {}, "Label ", label),
-      kind === "drive_oauth" && !data.google_login_ready
+      google
         ? h("div", {},
-          banner("warn", "Google login is not configured in this build. Enter your own Google OAuth client (Desktop app) below — see the README, Accounts."),
-          cid, csec)
-        : kind === "drive_oauth" ? h("details", {}, h("summary", {}, "Advanced: use your own OAuth client"), cid, csec) : null,
+          h("p", {}, "Google login uses your own OAuth client (created once, free). Paste its client ID and secret:"),
+          h("label", {}, "Client ID ", cid),
+          h("label", {}, "Client secret ", csec),
+          h("details", {}, h("summary", {}, "How to get them (about 10 minutes, once)"),
+            h("ol", {},
+              h("li", {}, "Open console.cloud.google.com and create a project."),
+              h("li", {}, "APIs & Services → Library: enable “Google Drive API”."),
+              h("li", {}, "Google Auth Platform → Branding: app name and your email. Audience: External."),
+              h("li", {}, "Data access: add only the scope …/auth/drive.file."),
+              h("li", {}, "Audience: “Publish app” so the status is In production (Testing expires the login after 7 days)."),
+              h("li", {}, "Clients → Create client → type “Desktop app”. Copy the client ID and secret here.")),
+            button("Open the full guide", () => void api.openExternal("readme_accounts"), "small")))
+        : h("details", {}, h("summary", {}, "Advanced: use your own Dropbox app"),
+          h("p", { class: "muted" }, "Optional. Without it, rclone's Dropbox app is used."), cid, csec),
       oauthMsg ? h("p", { class: "muted" }, oauthMsg) : null,
       h("div", { class: "row" },
         button("Log in with browser", () => act(async () => {

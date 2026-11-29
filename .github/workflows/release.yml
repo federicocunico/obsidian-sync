@@ -27,14 +27,6 @@ jobs:
             echo "::error::Version mismatch: tag v$tag but tauri.conf.json=$conf, package.json=$pkg, Cargo.toml=$cargo"
             exit 1
           fi
-      - name: OAuth clients for browser login
-        env:
-          GOOGLE_ID: ${{ secrets.OGL_GOOGLE_CLIENT_ID }}
-          GOOGLE_SECRET: ${{ secrets.OGL_GOOGLE_CLIENT_SECRET }}
-        run: |
-          if [ -z "$GOOGLE_ID" ] || [ -z "$GOOGLE_SECRET" ]; then
-            echo "::warning::OGL_GOOGLE_CLIENT_ID / OGL_GOOGLE_CLIENT_SECRET are not set: Google login in this release will require users to enter their own OAuth client (see README, Maintainers)."
-          fi
 
   build:
     needs: verify
@@ -77,11 +69,6 @@ jobs:
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Embedded at compile time (src-tauri/src/accounts/oauth_clients.rs).
-          OGL_GOOGLE_CLIENT_ID: ${{ secrets.OGL_GOOGLE_CLIENT_ID }}
-          OGL_GOOGLE_CLIENT_SECRET: ${{ secrets.OGL_GOOGLE_CLIENT_SECRET }}
-          OGL_DROPBOX_APP_KEY: ${{ secrets.OGL_DROPBOX_APP_KEY }}
-          OGL_DROPBOX_APP_SECRET: ${{ secrets.OGL_DROPBOX_APP_SECRET }}
         with:
           tagName: ${{ github.ref_name }}
           releaseName: Obsidian GDrive Launcher ${{ github.ref_name }}

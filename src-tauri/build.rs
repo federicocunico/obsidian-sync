@@ -35,15 +35,6 @@ const COMMANDS: &[&str] = &[
 ];
 
 fn main() {
-    // OAuth clients embedded in release builds (accounts/oauth_clients.rs).
-    for v in [
-        "OGL_GOOGLE_CLIENT_ID",
-        "OGL_GOOGLE_CLIENT_SECRET",
-        "OGL_DROPBOX_APP_KEY",
-        "OGL_DROPBOX_APP_SECRET",
-    ] {
-        println!("cargo:rerun-if-env-changed={v}");
-    }
     tauri_build::try_build(
         tauri_build::Attributes::new()
             .app_manifest(tauri_build::AppManifest::new().commands(COMMANDS)),

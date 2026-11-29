@@ -10,7 +10,7 @@ The account model also has to reflect a hard constraint found during planning. G
 
 - New Tauri v2 desktop application (Windows 10/11 x64, macOS Apple Silicon and Intel) that acts as the single entry point for Obsidian.
 - **Multi-account remotes**: the user can configure several account profiles, each backed by an rclone remote, and bind exactly one to the vault:
-  - Google Drive — OAuth user login in the browser (own quota; project-owned OAuth client, non-sensitive `drive.file` scope) **or** Service Account JSON (Shared Drive or legacy SA with quota).
+  - Google Drive — OAuth user login in the browser (own quota; the user's own OAuth client, non-sensitive `drive.file` scope; no secret embedded in the app) **or** Service Account JSON (Shared Drive or legacy SA with quota).
   - Dropbox — OAuth user login in the browser.
 - **Account validation with step-by-step diagnostics**: config check → connectivity → target folder access → quota (`rclone about`) → write probe (upload, verify, delete). The first failing step stops validation, gets a precise mapped cause and a suggested fix, and is written to a diagnostics log the user can view in-app.
 - **Onboarding wizard**: pick vault folder, add/select account, choose remote folder, set sync interval (default 5 min), run validation, preview and run the initial `rclone bisync --resync`.
@@ -19,7 +19,7 @@ The account model also has to reflect a hard constraint found during planning. G
 - **System tray**: last-sync status, Sync now, Open Obsidian, Settings, Logs, Quit. Periodic sync runs while Obsidian is open, and a final push runs when the Obsidian process exits.
 - **Error recovery**: system notifications on conflicts, quota/auth failures, and bisync critical errors. A recovery screen offers the log, a dry-run preview, and a guided `--resync`.
 - **New-version notification**: the launcher checks GitHub Releases at start and daily and shows a banner linking to the installer for the user's platform; the user downloads and runs it. No in-app automatic install (no updater signing key to manage).
-- **CI/CD**: a GitHub Actions workflow triggered by a `v*` tag. It fetches a pinned and checksum-verified rclone per target, embeds the project's OAuth clients from repository secrets, builds `.msi`/`.exe` and `.dmg` (arm64 and x64), and publishes the Release. A separate PR workflow runs lint and tests on macOS and Windows.
+- **CI/CD**: a GitHub Actions workflow triggered by a `v*` tag. It fetches a pinned and checksum-verified rclone per target, builds `.msi`/`.exe` and `.dmg` (arm64 and x64), and publishes the Release. A separate PR workflow runs lint and tests on macOS and Windows.
 
 ## Capabilities
 

@@ -96,9 +96,9 @@
 ## 12. New-version notification and OAuth clients
 
 - [x] 12.1 Remove `tauri-plugin-updater`/`process` and the updater config; implement `update_check.rs` (GitHub latest-release query with 10 s timeout at boot and daily, semantic version compare ignoring drafts/pre-releases, per-platform installer selection, allow-listed links) and the status-view banner with "Download installer". Verify unit tests on recorded release JSON for all three platforms, newer/same/older/pre-release, and rejected foreign links
-- [x] 12.2 Embed the project's OAuth clients at build time (`OGL_GOOGLE_CLIENT_*`, optional `OGL_DROPBOX_APP_*`), use `drive.file` for Google login with the client passed to `rclone authorize` as a base64 blob, refuse Google login without a client (no rclone shared Google client), and restrict Google-login targets to paths. Verify unit tests for the authorize argv, blob redaction, `scope = drive.file` in rclone.conf, path-only targets, and the generated consent URL (scope, client, loopback redirect)
-- [ ] 12.3 Add the README maintainer section (Google OAuth client setup incl. publishing status, optional Dropbox app, repository secrets, version bump in three manifests, rclone version bump requiring fixture re-recording). Verify the checklist against task 13.2
-  - Nota: richiede verifica manuale su macOS/Windows — sezione Maintainers scritta (client OAuth Google, app Dropbox opzionale, secret, versioni, bump rclone); da verificare contro la release 13.2.
+- [x] 12.2 Google browser login with the user's own OAuth client (entered in the login form, stored in `credentials/`, required — no embedded client and no fallback to rclone's shared Google client), `drive.file` scope passed with the client to `rclone authorize` as a base64 blob, optional own Dropbox app, and path-only Google-login targets. Verify unit tests for the authorize argv, blob redaction, `scope = drive.file` in rclone.conf, refusing Google login without a client, path-only targets, and the generated consent URL (scope, client, loopback redirect)
+- [ ] 12.3 Add the README per-user Google OAuth client guide (incl. publishing status "In production") and optional Dropbox app, and the maintainer section (no secrets needed, version bump in three manifests, rclone version bump requiring fixture re-recording). Verify the checklist against task 13.2
+  - Nota: richiede verifica manuale su macOS/Windows — guida OAuth per utente e sezione Maintainers scritte; da verificare con un login Google reale e contro la release 13.2.
 
 ## 13. Release CI
 

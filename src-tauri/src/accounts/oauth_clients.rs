@@ -1,76 +1,42 @@
-//! OAuth clients for browser login.
+//! OAuth clients for browser login. No client is embedded in the app: each user brings their
+//! own, stored with the profile in `credentials/` (user-only permissions).
 //!
-//! Release builds embed the project's own OAuth clients, injected at build time from CI
-//! secrets (see README, "Maintainers"). A desktop app cannot keep a client secret confidential;
-//! Google and Dropbox treat installed-app secrets as non-confidential, and the flow uses the
-//! loopback redirect (`127.0.0.1:53682`), the method recommended for desktop apps.
+//! - Google Drive: the user creates their own Google Cloud OAuth client (type "Desktop app",
+//!   scope `drive.file`). There is no fallback to rclone's shared Google client, which rclone
+//!   retires during 2026.
+//! - Dropbox: the user's own Dropbox app when entered, otherwise rclone's Dropbox app (scoped
+//!   access with offline refresh tokens, not deprecated).
 //!
-//! - Google Drive: there is **no fallback** to rclone's shared Google client, which rclone
-//!   retires during 2026. Without an embedded client, the user must enter their own.
-//! - Dropbox: without an embedded app key, rclone's own Dropbox app is used (scoped app with
-//!   offline refresh tokens, not deprecated).
+//! Both flows use the loopback redirect (`127.0.0.1:53682` / `localhost:53682`), the method the
+//! providers recommend for desktop apps.
 
 use crate::accounts::profiles::{self, OauthClient};
 use crate::config::store::AppPaths;
 use crate::config::{Profile, ProfileKind};
 
-fn pair(id: Option<&'static str>, secret: Option<&'static str>) -> Option<OauthClient> {
-    match (id, secret) {
-        (Some(i), Some(s)) if !i.trim().is_empty() && !s.trim().is_empty() => Some(OauthClient {
-            client_id: i.trim().to_string(),
-            client_secret: s.trim().to_string(),
-        }),
-        _ => None,
-    }
+/// Whether a login of this kind needs the user's own client.
+pub fn requires_own_client(kind: ProfileKind) -> bool {
+    kind == ProfileKind::DriveOauth
 }
 
-/// The client embedded in this build for a login kind, if any.
-pub fn bundled(kind: ProfileKind) -> Option<OauthClient> {
-    match kind {
-        ProfileKind::DriveOauth => pair(
-            option_env!("OGL_GOOGLE_CLIENT_ID"),
-            option_env!("OGL_GOOGLE_CLIENT_SECRET"),
-        ),
-        ProfileKind::DropboxOauth => pair(
-            option_env!("OGL_DROPBOX_APP_KEY"),
-            option_env!("OGL_DROPBOX_APP_SECRET"),
-        ),
-        ProfileKind::DriveServiceAccount => None,
-    }
-}
-
-/// Whether browser login for `kind` works without the user entering their own client.
-pub fn login_ready(kind: ProfileKind) -> bool {
-    match kind {
-        ProfileKind::DriveOauth => bundled(kind).is_some(),
-        ProfileKind::DropboxOauth => true,
-        ProfileKind::DriveServiceAccount => false,
-    }
-}
-
-/// Client used for a profile: the user's own (advanced setting) or the embedded one.
+/// Client used for a profile: the user's own, if any.
 pub fn effective(paths: &AppPaths, p: &Profile) -> Option<OauthClient> {
     if !p.kind.is_oauth() {
         return None;
     }
-    profiles::load_client(paths, &p.id).or_else(|| bundled(p.kind))
+    profiles::load_client(paths, &p.id)
 }
 
-pub const GOOGLE_NOT_CONFIGURED: &str = "Google login is not configured in this build. Enter your own OAuth client ID and secret under \"Advanced\" (see the README, Accounts), or use Dropbox.";
+pub const GOOGLE_CLIENT_REQUIRED: &str = "Enter your Google OAuth client ID and client secret. Create them once in Google Cloud Console (type \"Desktop app\", scope drive.file) — see \"How to get them\" or the README, Accounts.";
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn readiness() {
-        assert!(login_ready(ProfileKind::DropboxOauth));
-        assert_eq!(
-            login_ready(ProfileKind::DriveOauth),
-            bundled(ProfileKind::DriveOauth).is_some()
-        );
-        assert!(bundled(ProfileKind::DriveServiceAccount).is_none());
-        assert!(pair(Some(" "), Some("x")).is_none());
-        assert_eq!(pair(Some("a"), Some("b")).unwrap().client_id, "a");
+    fn only_google_requires_own_client() {
+        assert!(requires_own_client(ProfileKind::DriveOauth));
+        assert!(!requires_own_client(ProfileKind::DropboxOauth));
+        assert!(!requires_own_client(ProfileKind::DriveServiceAccount));
     }
 }
