@@ -1,0 +1,5 @@
+# Every launcher IPC command, and nothing else (design D13).
+[[set]]
+identifier = "app-commands"
+description = "All commands of the launcher UI."
+permissions = ["allow-add-sa-profile","allow-bind-profile","allow-cancel-oauth","allow-check-vault","allow-confirm-deletions","allow-delete-profile","allow-finish-onboarding","allow-get-config","allow-get-status","allow-hide-window","allow-list-profiles","allow-list-runs","allow-open-external","allow-open-update","allow-open-log-dir","allow-open-obsidian","allow-pick-folder","allow-pick-key-file","allow-prelaunch-action","allow-preview-resync","allow-quit-app","allow-read-run-log","allow-rename-profile","allow-route-ready","allow-run-resync","allow-save-settings","allow-set-profile-target","allow-set-vault","allow-start-oauth","allow-sync-now","allow-validate-profile"]

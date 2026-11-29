@@ -46,7 +46,7 @@ src-tauri/
     sync/                   # coordinator.rs (actor), classify.rs, preflight.rs (hazard scan), runs.rs (run logs/retention)
     obsidian/               # uri.rs, registry.rs (obsidian.json), monitor.rs, launch.rs
     startup.rs              # boot state machine: onboarding | update → pre-sync → launch
-    tray.rs, notify.rs, updater.rs, commands.rs (IPC)
+    tray.rs, notify.rs, update_check.rs, commands.rs (IPC)
 scripts/fetch-rclone.mjs, rclone.version
 .github/workflows/{ci.yml,release.yml}
 README.md
@@ -90,7 +90,7 @@ Writes happen only while holding the engine lock (D5), so they never race rclone
 Section contents by profile kind:
 
 - **Drive SA:** `type=drive`, `scope=drive`, `service_account_file=<credentials path>`, `root_folder_id=<id>`, optional `team_drive=<shared drive id>`, `skip_gdocs=true`.
-- **Drive OAuth:** `type=drive`, `scope=drive`, `token=<json>`, optional `root_folder_id`, optional `client_id`/`client_secret` (advanced setting; defaults to rclone's built-in client), `skip_gdocs=true`.
+- **Drive OAuth:** `type=drive`, `scope=drive.file`, `token=<json>`, `client_id`/`client_secret` (the user's own Desktop OAuth client, required; no client is embedded in the app and rclone's shared Google client, retired by rclone in 2026, is never used), `skip_gdocs=true`. Targets are paths: with `drive.file` the launcher sees only the files and folders it created.
 - **Dropbox OAuth:** `type=dropbox`, `token=<json>`, optional `client_id`/`client_secret`.
 
 The remote target string becomes `p_<id>:` when the target is the root folder ID, or `p_<id>:<path>` for a path target.
@@ -101,7 +101,7 @@ Every rclone invocation passes `--config <app_config_dir>/rclone.conf` explicitl
 
 The flow, with a 5-minute deadline and a cancel handle:
 
-1. The runner spawns `rclone authorize <drive|dropbox> --auth-no-open-browser [client_id client_secret]`.
+1. The runner spawns `rclone authorize <drive|dropbox> <base64 JSON blob> --auth-no-open-browser`. The blob carries the user's OAuth client and, for Drive, `"scope": "drive.file"` (verified against the consent URL rclone v1.76.0 generates). The blob is redacted from logs like any secret.
 2. The parser watches stderr for the `http://127.0.0.1:53682/auth?state=…` URL.
 3. Rust opens that URL with `tauri-plugin-opener`, and the UI shows "Waiting for browser login…".
 4. After consent, rclone prints the token JSON between the markers `Paste the following into your remote machine --->` and `<---End paste`. The parser extracts it and never logs it.
@@ -148,6 +148,8 @@ Why these flags:
 
 - `--conflict-resolve none` with `--conflict-loser num` keeps both versions as `note.conflict1.md` and `note.conflict2.md`. `--suffix-keep-extension` keeps them visible as notes in Obsidian. Together they meet the "never overwrite silently" requirement.
 - `--resilient --recover --max-lock 2m` gives automatic recovery from interruptions and stale locks (sync-engine spec: interrupted runs).
+- **Stale locks (decided during implementation).** With rclone v1.76.0, a run that finds an *expired* lock moves the listings to `*.lst-err` and then needs a resync, while a run that finds *no* lock recovers cleanly with `--recover`. Before every bisync run, the executor therefore deletes `*.lck` files in its own `--workdir`, under the engine lock. This is safe because the coordinator runs one job at a time and single-instance excludes a second app process. `--max-lock 2m` remains as a safety net for anything outside the launcher.
+- **Grace periods (decided during implementation).** rclone's own graceful SIGINT shutdown takes ~30 s plus finalization, so explicit cancel uses a 40 s grace, and Quit sends SIGINT 35 s before the end of its 60 s budget.
 - `--max-delete 50` is the mass-deletion guard.
 - `--resync-mode newer` matches the onboarding promise that "files present on both sides keep the newer version".
 
@@ -186,7 +188,7 @@ There are three layers of mutual exclusion, each covering a different failure:
 
 1. The coordinator actor handles ordering and coalescing.
 2. The runner's engine lock guarantees one rclone process even if a future code path bypasses the coordinator.
-3. `tauri-plugin-single-instance` plus bisync's own lock file in `--workdir` (with `--max-lock 2m`) cover a second app process or a crashed run.
+3. `tauri-plugin-single-instance` covers a second app process. Because of that guarantee, the executor removes bisync lock files left in its `--workdir` by a crashed or hard-killed run (see D5).
 
 *Alternative considered:* a bare `Mutex<()>` with `try_lock` in each caller. Rejected: it cannot express "queue exactly one follow-up", which the coalescing rules need, and it scatters policy across callers.
 
@@ -301,13 +303,13 @@ Path normalization: `dunce::canonicalize`, which avoids `\\?\` prefixes, then st
 
 ```
 Boot ─▶ load config ─┬─(none/corrupt/uninitialized)─▶ Onboarding ─▶ InitialResync ─▶ Launch
-                     └─(initialized)─▶ UpdateCheck ─┬─(update)─▶ download+verify+install ─▶ restart
-                                                    └─(none/fail)─▶ PreLaunchSync ─┬─ ok ─▶ Launch ─▶ Resident
-                                                                                   └─ fail ─▶ Decision UI (Retry | Open anyway | Log | Recover)
+                     └─(initialized)─▶ PreLaunchSync ─┬─ ok ─▶ Launch ─▶ Resident
+                                                      └─ fail ─▶ Decision UI (Retry | Open anyway | Log | Recover)
+Background: new-version check at boot and every 24 h (D14), independent of syncing.
 Resident: tray + monitor + scheduler; second-instance callback ─▶ (Obsidian running ? Launch : PreLaunchSync)
 ```
 
-The update check runs before the coordinator accepts any sync requests. That guarantees no rclone process exists when the updater restarts the app (updater-ci spec).
+A paused configuration (needs resync, safety stop, changed settings) never opens Obsidian automatically: the pre-launch request is rejected and the recovery screen opens.
 
 ### D13. Tray and windows
 
@@ -320,12 +322,16 @@ The update check runs before the coordinator accepts any sync requests. That gua
   - Events: `status://changed`, `sync://progress`, `validation://step`, `oauth://state`.
   - `capabilities/default.json` grants the `main` window only these commands plus `core:event`. No filesystem or shell permissions are granted to the frontend.
 
-### D14. Auto-update
+### D14. New-version notification (decided during implementation)
 
-- **Plugins:** `tauri-plugin-updater` with `plugins.updater.endpoints = ["https://github.com/federicocunico/obsidian-sync/releases/latest/download/latest.json"]` and the base64 `pubkey`, plus `tauri-plugin-process` for restart. Set `bundle.createUpdaterArtifacts = true`.
-- **Windows:** `plugins.updater.windows.installMode = "passive"`.
-- **Flow:** `check()` wrapped in a 10 s timeout. If an update exists, `download_and_install` runs with chunk progress forwarded to the status view, then `app.restart()`. Signature failure surfaces as an error from the plugin and is reported as "Update could not be verified". Every other error is logged and the launch flow continues.
-- **Rollback:** publish a higher version. The updater never downgrades.
+The launcher does not install updates itself, so there is no updater signing key to manage.
+
+- `update_check.rs` calls `GET https://api.github.com/repos/federicocunico/obsidian-sync/releases/latest` with a 10 s timeout, at boot and every 24 h, in the background.
+- Draft and pre-release entries are ignored. A newer semantic version produces `UpdateInfo { version, page_url, download_url }`, where `download_url` is the installer for the platform (`*-setup.exe` on Windows, `*_aarch64.dmg` / `*_x64.dmg` on macOS).
+- The status window shows a banner with **Download installer**; one notification per new version. The command opens only URLs under `https://github.com/federicocunico/obsidian-sync/releases/`.
+- The user quits the launcher and runs the installer; settings live outside the app bundle and are kept.
+
+*Alternative considered:* `tauri-plugin-updater` with signed bundles (the original D14). Rejected by the maintainer to avoid managing a signing key; can be added later, but only installs of that later version would update automatically.
 
 ### D15. CI/CD and rclone provisioning
 
@@ -350,8 +356,8 @@ It then downloads `https://downloads.rclone.org/v<ver>/rclone-v<ver>-<os>-<arch>
 
 **`release.yml`** runs on `push: tags: ['v*']`:
 
-1. **verify** job: the tag equals the `version` in `tauri.conf.json`, `Cargo.toml` and `package.json`. The signing secrets must be present.
-2. **build** matrix: `{macos-latest, aarch64-apple-darwin}`, `{macos-latest, x86_64-apple-darwin}` (cross-compiled) and `{windows-latest, x86_64-pc-windows-msvc}`. Steps: rust target, rust cache, `npm ci`, fetch rclone for the target, then `tauri-apps/tauri-action` with `tagName: ${{ github.ref_name }}`, `releaseDraft: true`, `args: --target <triple>`, and env `GITHUB_TOKEN`, `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. tauri-action uploads the installers and updater bundles, and merges the platform entries into one `latest.json`.
+1. **verify** job: the tag equals the `version` in `tauri.conf.json`, `Cargo.toml` and `package.json`. No secrets are required.
+2. **build** matrix: `{macos-latest, aarch64-apple-darwin}`, `{macos-latest, x86_64-apple-darwin}` (cross-compiled) and `{windows-latest, x86_64-pc-windows-msvc}`. Steps: rust target, rust cache, `npm ci`, fetch rclone for the target, then `tauri-apps/tauri-action` with `tagName: ${{ github.ref_name }}`, `releaseDraft: true`, `args: --target <triple>`, and env `GITHUB_TOKEN`; no other secret. tauri-action uploads the installers.
 3. **publish** job: after all builds succeed, flip the draft to published. Users never see a partial release.
 
 *Alternative considered:* a single macOS universal `.dmg`. Rejected: rclone ships per-arch binaries, so we would need a `lipo` step for the sidecar. Two `.dmg` files are simpler, and the updater handles `darwin-aarch64` and `darwin-x86_64` natively.
@@ -365,7 +371,8 @@ It then downloads `https://downloads.rclone.org/v<ver>/rclone-v<ver>-<os>-<arch>
 - **[Google Drive allows duplicate names in one folder]** → A dedicated error rule maps rclone's duplicate warnings to guidance about cleaning up with `rclone dedupe`, which the user runs manually (documented in the README). The launcher never deduplicates on its own.
 - **[OAuth refresh tokens and SA keys stored in plaintext files]** → Files have user-only permissions and are redacted from all logs. Keychain-backed encryption of `rclone.conf` (`RCLONE_CONFIG_PASS`) is deferred: unsigned macOS builds change their code signature on every update, which would trigger repeated Keychain access prompts.
 - **[Port 53682 already in use during OAuth]** → An error rule maps it to "Close other rclone logins or apps using port 53682 and retry".
-- **[rclone's built-in Google client ID is shared and rate-limited]** → `--retries` and pacing are handled by rclone. An advanced setting accepts a personal client ID/secret.
+- **[rclone's shared Google client is rate-limited and retired by rclone during 2026]** → Not used. Each user creates their own Desktop OAuth client (README guide, also summarised in the login form) with the non-sensitive `drive.file` scope (no Google verification; the consent screen must be "In production", because "Testing" expires refresh tokens after 7 days). Users can still enter their own client.
+- **[`drive.file` only sees launcher-created files]** → A vault uploaded to Drive by another tool is invisible; the README tells users to start from the local copy. Every machine uses the same account, the same OAuth client and the same path.
 - **[Monitoring is per application, not per vault]** → If Obsidian keeps running with another vault, the final sync is deferred until the app exits, but periodic sync still runs. This is documented in the README.
 - **[Windows termination is a hard kill]** → `--recover` repairs the state on the next run, and quit waits for the run to finish first whenever possible.
 - **[Unsigned builds: Gatekeeper, SmartScreen, suppressed notifications]** → The README documents the workarounds. In-app status and banners make notifications non-essential.
@@ -374,12 +381,8 @@ It then downloads `https://downloads.rclone.org/v<ver>/rclone-v<ver>-<os>-<arch>
 ## Migration Plan
 
 - **Greenfield**, so there is no data migration. `config.json` and `state.json` carry `schema_version` from day one. The loader applies forward migrations step by step and backs up the previous file before rewriting.
-- **First release:**
-  1. Generate the updater keypair (`tauri signer generate`).
-  2. Store `TAURI_SIGNING_PRIVATE_KEY` and its password as repository secrets.
-  3. Commit the public key in `tauri.conf.json`.
-  4. Tag `v0.1.0`.
-- **Rollback:** fixes ship as a higher version through the updater. Users can always reinstall an older installer manually. Their config and vault state live outside the app bundle and survive.
+- **First release:** tag `v0.1.0`; no repository secrets are needed.
+- **Rollback:** fixes ship as a higher version, announced by the in-app banner. Users can always reinstall an older installer manually. Their config and vault state live outside the app bundle and survive.
 
 ## Open Questions
 

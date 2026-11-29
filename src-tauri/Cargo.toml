@@ -1,0 +1,60 @@
+[package]
+name = "obsidian-gdrive-launcher"
+version = "0.1.0"
+description = "Launcher that syncs an Obsidian vault with Google Drive or Dropbox via rclone bisync"
+authors = ["federicocunico"]
+license = "MIT"
+repository = "https://github.com/federicocunico/obsidian-sync"
+edition = "2021"
+rust-version = "1.85"
+
+[lib]
+name = "ogl_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+# Integration tests that run the real bundled rclone binary (local-to-local bisync).
+integration = []
+
+[dependencies]
+base64 = "0.22"
+chrono = { version = "0.4.45", features = ["serde"] }
+dunce = "1"
+hex = "0.4"
+log = "0.4"
+percent-encoding = "2"
+regex = "1"
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+sysinfo = "0.36.1"
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-log = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-single-instance = "2"
+thiserror = "2.0.21"
+tokio = { version = "1", features = ["full"] }
+unicode-normalization = "0.1"
+uuid = { version = "1", features = ["v4"] }
+walkdir = "2"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[profile.release]
+codegen-units = 1
+lto = true
+strip = true
+
+[target."cfg(windows)".dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Threading"] }
+winreg = "0.56.0"
+
+[target."cfg(unix)".dependencies]
+libc = "0.2.191"
+
+[dev-dependencies]
+tempfile = "3.27.0"

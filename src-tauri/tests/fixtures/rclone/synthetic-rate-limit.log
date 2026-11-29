@@ -1,0 +1,1 @@
+{"time":"2026-11-29T18:00:00.000000000Z","level":"error","msg":"Failed to copy: googleapi: Error 403: User rate limit exceeded., userRateLimitExceeded","object":"a.md","objectType":"*local.Object","source":"operations/copy.go:425"}

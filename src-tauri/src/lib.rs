@@ -1,0 +1,110 @@
+//! Obsidian GDrive Launcher backend.
+
+pub mod accounts;
+pub mod app_state;
+pub mod commands;
+pub mod config;
+pub mod notify;
+pub mod obsidian;
+pub mod rclone;
+pub mod startup;
+pub mod startup_flow;
+pub mod sync;
+pub mod tray;
+pub mod update_check;
+
+use std::sync::Arc;
+
+use tauri::{Manager, RunEvent, WindowEvent};
+
+use app_state::AppCore;
+use config::store::AppPaths;
+use rclone::runner::{sidecar_path, RcloneRunner};
+
+pub fn run() {
+    tauri::Builder::default()
+        // Must be registered first so a second start hands over before anything else runs.
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            startup_flow::on_second_instance(app);
+        }))
+        .plugin(
+            tauri_plugin_log::Builder::new()
+                .level(log::LevelFilter::Info)
+                .max_file_size(2_000_000)
+                .rotation_strategy(tauri_plugin_log::RotationStrategy::KeepSome(5))
+                .build(),
+        )
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            let paths = AppPaths {
+                config_dir: app.path().app_config_dir()?,
+                data_dir: app.path().app_data_dir()?,
+                log_dir: app.path().app_log_dir()?,
+            };
+            paths.ensure()?;
+            let binary = sidecar_path().ok_or("cannot resolve the application directory")?;
+            let runner = Arc::new(RcloneRunner::new(binary, paths.rclone_conf()));
+            let core = Arc::new(AppCore::new(paths, config::Config::default(), runner));
+            app.manage(core.clone());
+            let handles = tray::build(app.handle())?;
+            app.manage(handles);
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(startup_flow::boot(handle, core));
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            // Closing a window hides it; the app stays resident in the tray.
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                startup_flow::hide_main(window.app_handle());
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::get_status,
+            commands::get_config,
+            commands::check_vault,
+            commands::set_vault,
+            commands::save_settings,
+            commands::list_profiles,
+            commands::add_sa_profile,
+            commands::start_oauth,
+            commands::cancel_oauth,
+            commands::delete_profile,
+            commands::rename_profile,
+            commands::set_profile_target,
+            commands::bind_profile,
+            commands::validate_profile,
+            commands::preview_resync,
+            commands::run_resync,
+            commands::confirm_deletions,
+            commands::sync_now,
+            commands::open_obsidian,
+            commands::list_runs,
+            commands::read_run_log,
+            commands::open_log_dir,
+            commands::pick_folder,
+            commands::pick_key_file,
+            commands::open_external,
+            commands::open_update,
+            commands::prelaunch_action,
+            commands::finish_onboarding,
+            commands::quit_app,
+            commands::hide_window,
+            commands::route_ready,
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building the application")
+        .run(|_app, event| {
+            // Stay resident: only an explicit exit code (tray Quit, update restart) exits.
+            if let RunEvent::ExitRequested {
+                code: None, api, ..
+            } = event
+            {
+                api.prevent_exit();
+            }
+        });
+}

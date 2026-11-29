@@ -1,0 +1,1 @@
+{"time":"2026-11-29T18:00:00.000000000Z","level":"critical","msg":"Failed to authorize: failed to start auth webserver: listen tcp 127.0.0.1:53682: bind: address already in use","source":"cmd/cmd.go:102"}

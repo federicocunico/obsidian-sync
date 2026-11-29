@@ -2,61 +2,53 @@
 
 ## Purpose
 
-Keeps installed launchers current through signed in-app updates from GitHub Releases. It also defines the CI pipelines that build, sign and publish the Windows and macOS installers together with their bundled sync engine.
+Tells users when a newer launcher version is published on GitHub Releases, so they can download and run the new installer themselves; the launcher never installs updates on its own. It also defines the CI pipelines that build and publish the Windows and macOS installers together with their bundled sync engine.
 
 ## ADDED Requirements
 
-### Requirement: Update check at startup
-On every startup, before the pre-launch sync, the system SHALL check the GitHub Releases update feed (`latest.json`) for a newer version for the current OS and CPU architecture. The check SHALL time out after 10 seconds. Any check failure SHALL be logged and SHALL NOT block the launch flow.
+### Requirement: New version notification
+At startup and then once a day while running, the system SHALL ask GitHub Releases for the latest published (non-draft, non-pre-release) version. When it is newer than the installed version, the system SHALL show a banner in the status window, with a button that opens the installer for the current OS and CPU (or the release page when no matching installer exists) in the browser, and SHALL show one notification per new version.
+
+#### Scenario: Newer version published
+- **GIVEN** version 1.2.0 is installed and 1.3.0 is the latest release
+- **WHEN** the check completes
+- **THEN** the status window shows "Version 1.3.0 is available" with a "Download installer" button linking to the 1.3.0 installer for this platform, and nothing is installed automatically
 
 #### Scenario: No update available
 - **GIVEN** the installed version equals the latest published version
 - **WHEN** the check completes
-- **THEN** the launch flow continues to the pre-launch sync without user interaction
+- **THEN** no banner or notification is shown
 
-#### Scenario: Feed unreachable
+### Requirement: Non-blocking version check
+The version check SHALL time out after 10 seconds, SHALL run in the background without delaying the pre-launch sync, and any failure SHALL only be logged.
+
+#### Scenario: GitHub unreachable
 - **GIVEN** GitHub is unreachable
 - **WHEN** the check times out after 10 seconds
-- **THEN** the failure is logged and the launch flow continues
+- **THEN** the failure is logged and the launch flow is not affected
 
-### Requirement: Signed update installation
-When a newer version is available, the system SHALL download it with visible progress and verify its signature against the public key embedded in the app. It SHALL install the update and restart only if verification succeeds. An update that fails verification SHALL be discarded and the current version SHALL keep running.
-
-#### Scenario: Valid update
-- **GIVEN** version 1.2.0 is installed and 1.3.0 is published with a valid signature
-- **WHEN** the check finds 1.3.0
-- **THEN** the status window shows the download progress, the update installs, and the launcher restarts as 1.3.0
-
-#### Scenario: Tampered update
-- **GIVEN** the downloaded artifact's signature does not match the embedded public key
-- **WHEN** verification runs
-- **THEN** the update is not installed, the reason is logged, the user sees "Update could not be verified", and the launch flow continues on the current version
-
-### Requirement: No update during active sync or open Obsidian session
-The system SHALL check for updates only at startup, before any sync starts. An update SHALL never restart the application while a sync is running.
-
-#### Scenario: Startup ordering
-- **GIVEN** the launcher starts with an update available
-- **WHEN** the update installs and the app restarts
-- **THEN** no rclone process was running at the moment of restart
+#### Scenario: Only project links are opened
+- **GIVEN** a release response whose download link is not a release URL of this repository
+- **WHEN** the user clicks the banner button
+- **THEN** the link is not opened
 
 ### Requirement: Release pipeline on version tag
-Pushing a git tag matching `v*` SHALL trigger a CI pipeline. It SHALL build installers for Windows x64 (`.msi` and NSIS `.exe`) and macOS Apple Silicon and Intel (`.dmg`), create updater artifacts signed with the project's updater private key, and publish a GitHub Release. The release SHALL contain all installers and a `latest.json` covering every platform.
+Pushing a git tag matching `v*` SHALL trigger a CI pipeline. It SHALL build installers for Windows x64 (`.msi` and NSIS `.exe`) and macOS Apple Silicon and Intel (`.dmg`) and publish a GitHub Release only after every build succeeded.
 
 #### Scenario: Tag push
 - **GIVEN** a commit is tagged `v1.3.0` and the tag is pushed
 - **WHEN** the release pipeline completes
-- **THEN** a GitHub Release `v1.3.0` exists with the Windows `.msi` and `.exe`, two macOS `.dmg` files, signed updater bundles, and a `latest.json` listing `windows-x86_64`, `darwin-aarch64` and `darwin-x86_64`
+- **THEN** a GitHub Release `v1.3.0` exists with the Windows `.msi` and `.exe` and two macOS `.dmg` files (Apple Silicon and Intel)
 
 #### Scenario: Version mismatch
 - **GIVEN** the tag is `v1.3.0` but the application version in the project manifest is `1.2.9`
 - **WHEN** the pipeline runs
 - **THEN** the pipeline fails before building, with an error describing the mismatch
 
-#### Scenario: Missing signing secret
-- **GIVEN** the updater private key secret is not configured
+#### Scenario: No secrets required
+- **GIVEN** the repository has no secrets besides the automatic GitHub token
 - **WHEN** the pipeline runs
-- **THEN** the pipeline fails and no Release is published
+- **THEN** the installers are built and published, and they contain no OAuth secret or signing key
 
 ### Requirement: Pinned and verified sync engine provisioning
 The build SHALL bundle a specific pinned rclone version for each target platform. The pinned version is recorded in the repository. The build SHALL verify the downloaded rclone archive's SHA-256 checksum against the official published checksums, and SHALL fail on any mismatch.
@@ -80,7 +72,7 @@ Every pull request and push to the default branch SHALL run formatting checks, l
 - **THEN** the Windows job fails and the PR shows a failed check
 
 ### Requirement: Unsigned distribution documentation
-Because v1 installers are not code-signed or notarized, the README SHALL document how to install on macOS (including the `xattr -cr` command for the installed app) and how to get past Windows SmartScreen. It SHALL also explain how to set up the updater key and repository secrets for maintainers.
+Because v1 installers are not code-signed or notarized, the README SHALL document how to install on macOS (including the `xattr -cr` command for the installed app) and how to get past Windows SmartScreen. It SHALL also explain how each user creates their own Google OAuth client (and optionally a Dropbox app) for browser login.
 
 #### Scenario: macOS first install
 - **GIVEN** a user downloads the `.dmg` and macOS reports the app as damaged or from an unidentified developer

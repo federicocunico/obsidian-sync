@@ -1,0 +1,169 @@
+//! Notification policy (tray-ui spec: system notifications). Pure, so it is unit-tested; the
+//! app layer delivers the result through tauri-plugin-notification.
+
+use crate::sync::classify::{Outcome, RunSummary};
+use crate::sync::coordinator::{Job, SyncKind, TRANSIENT_NOTIFY_AT};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notification {
+    pub title: String,
+    pub body: String,
+    /// UI route opened when the user acts on it (e.g. `#/recovery`).
+    pub route: &'static str,
+}
+
+pub fn for_run(
+    job: &Job,
+    s: &RunSummary,
+    consecutive_transient: u32,
+    account: &str,
+) -> Option<Notification> {
+    if matches!(job, Job::Preview { .. } | Job::Validate(_)) {
+        return None;
+    }
+    let cause = s
+        .cause
+        .as_ref()
+        .map(|c| c.cause.clone())
+        .unwrap_or_else(|| s.outcome.label().to_string());
+    let n = |title: &str, body: String, route| {
+        Some(Notification {
+            title: title.into(),
+            body,
+            route,
+        })
+    };
+    let is_final = matches!(job, Job::Sync(SyncKind::Final));
+    match s.outcome {
+        Outcome::Success | Outcome::Cancelled => None,
+        Outcome::SuccessWithConflicts => {
+            let mut names: Vec<&str> = s.conflicts.iter().map(|c| c.path.as_str()).collect();
+            let more = names.len().saturating_sub(5);
+            names.truncate(5);
+            let mut body = format!("Both versions were kept: {}", names.join(", "));
+            if more > 0 {
+                body.push_str(&format!(" and {more} more"));
+            }
+            n("Sync conflicts", body, "#/status")
+        }
+        Outcome::NeedsResync => n("Sync paused — action required", cause, "#/recovery"),
+        Outcome::SafetyStop => n(
+            "Safety stop: too many deletions",
+            "No files were deleted. Review before continuing.".into(),
+            "#/recovery",
+        ),
+        Outcome::AuthError => n(
+            "Account needs a new login",
+            format!("{account}: {cause}"),
+            "#/recovery",
+        ),
+        Outcome::QuotaExceeded => n("Storage full", format!("{account}: {cause}"), "#/recovery"),
+        Outcome::ConfigError => n("Sync configuration problem", cause, "#/recovery"),
+        Outcome::TransientError if is_final => n(
+            "Local changes not yet uploaded",
+            format!("{cause}. The sync is retried every interval."),
+            "#/status",
+        ),
+        Outcome::TransientError if consecutive_transient == TRANSIENT_NOTIFY_AT => n(
+            "Sync keeps failing",
+            format!("{cause} ({consecutive_transient} attempts in a row)"),
+            "#/logs",
+        ),
+        Outcome::TransientError => None,
+        Outcome::EngineError if is_final => n("Local changes not yet uploaded", cause, "#/logs"),
+        Outcome::EngineError => n("Sync failed", cause, "#/logs"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sync::accumulator::Conflict;
+
+    fn s(o: Outcome) -> RunSummary {
+        RunSummary {
+            id: "i".into(),
+            kind: "periodic".into(),
+            started_at: "t".into(),
+            duration_ms: 0,
+            outcome: o,
+            cause: None,
+            warnings: vec![],
+            blocked: None,
+            uploads: 0,
+            downloads: 0,
+            bytes: 0,
+            conflicts: vec![],
+            hazards: vec![],
+            preview: None,
+            log_file: "l".into(),
+        }
+    }
+    const P: Job = Job::Sync(SyncKind::Periodic);
+
+    #[test]
+    fn no_noise_on_success() {
+        for _ in 0..10 {
+            assert_eq!(for_run(&P, &s(Outcome::Success), 0, "a"), None);
+        }
+    }
+
+    #[test]
+    fn listed_outcomes_notify_and_route() {
+        for (o, route) in [
+            (Outcome::NeedsResync, "#/recovery"),
+            (Outcome::SafetyStop, "#/recovery"),
+            (Outcome::AuthError, "#/recovery"),
+            (Outcome::QuotaExceeded, "#/recovery"),
+            (Outcome::ConfigError, "#/recovery"),
+        ] {
+            assert_eq!(for_run(&P, &s(o), 0, "Work").unwrap().route, route, "{o:?}");
+        }
+        assert!(for_run(&P, &s(Outcome::QuotaExceeded), 0, "Work Drive")
+            .unwrap()
+            .body
+            .contains("Work Drive"));
+    }
+
+    #[test]
+    fn conflicts_list_files() {
+        let mut r = s(Outcome::SuccessWithConflicts);
+        r.conflicts = vec![Conflict {
+            path: "Daily/2026-11-29.md".into(),
+            copies: vec![],
+        }];
+        assert!(for_run(&P, &r, 0, "a")
+            .unwrap()
+            .body
+            .contains("Daily/2026-11-29.md"));
+    }
+
+    #[test]
+    fn transient_only_at_third_and_failed_final() {
+        assert_eq!(for_run(&P, &s(Outcome::TransientError), 1, "a"), None);
+        assert_eq!(for_run(&P, &s(Outcome::TransientError), 2, "a"), None);
+        assert!(for_run(&P, &s(Outcome::TransientError), 3, "a").is_some());
+        assert_eq!(for_run(&P, &s(Outcome::TransientError), 4, "a"), None);
+        let f = for_run(
+            &Job::Sync(SyncKind::Final),
+            &s(Outcome::TransientError),
+            1,
+            "a",
+        )
+        .unwrap();
+        assert_eq!(f.title, "Local changes not yet uploaded");
+    }
+
+    #[test]
+    fn previews_never_notify() {
+        assert_eq!(
+            for_run(
+                &Job::Preview { resync: true },
+                &s(Outcome::NeedsResync),
+                0,
+                "a"
+            ),
+            None
+        );
+    }
+}

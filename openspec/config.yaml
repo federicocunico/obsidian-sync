@@ -8,7 +8,8 @@ context: |
     or via OAuth user login (uses the user's own Drive/Google One quota).
   - Dropbox via OAuth user login.
   Every account must pass a step-by-step write/quota validation before use; failures are logged per step with cause.
-  Auto-update: `tauri-plugin-updater` reading `latest.json` from GitHub Releases.
+  Updates: no automatic install; the app checks GitHub Releases and shows a "new version" banner linking to the installer.
+  Browser login: each user brings their own OAuth client (Google: Desktop app, drive.file scope; never rclone's retiring shared client). No secrets are embedded in the app. Dropbox: user's own app or rclone's.
   CI/CD: GitHub Actions building native installers (.msi/.exe for Windows, .dmg for macOS) on git tag push.
   Key constraints:
   - Must run cleanly in the System Tray (Windows & macOS).
@@ -23,4 +24,4 @@ rules:
   design:
     - Detail the Rust <-> rclone sidecar process lifecycle, stdout/stderr parsing, mutex locking, and error recovery (`--resync`).
   tasks:
-    - Split tasks into small, testable vertical slices (scaffolding, sidecar, tray UI, Obsidian launch, updater, CI).
+    - Split tasks into small, testable vertical slices (scaffolding, sidecar, tray UI, Obsidian launch, update notification, CI).

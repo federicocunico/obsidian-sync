@@ -1,0 +1,15 @@
+{"time":"2026-11-29T17:57:29.271559144Z","level":"info","msg":"\u001b[2mSetting --ignore-listing-checksum as neither --checksum nor --compare checksum are set.\u001b[0m","source":"bisync/compare.go:100"}
+{"time":"2026-11-29T17:57:29.271693648Z","level":"info","msg":"Bisyncing with Comparison Settings: \n{\n\t\"Modtime\": true,\n\t\"Size\": true,\n\t\"Checksum\": false,\n\t\"HashType1\": 0,\n\t\"HashType2\": 0,\n\t\"NoSlowHash\": false,\n\t\"SlowHashSyncOnly\": false,\n\t\"SlowHashDetected\": true,\n\t\"DownloadHash\": false\n}\n","source":"bisync/compare.go:118"}
+{"time":"2026-11-29T17:57:29.271854189Z","level":"info","msg":"\u001b[94mlock file renewed for 2m0s. New expiration: 2026-11-29 17:59:29.271746265 +0000 UTC m=+120.042680716\u001b[0m","source":"bisync/lockfile.go:91"}
+{"time":"2026-11-29T17:57:29.272176429Z","level":"info","msg":"Synching Path1 \"p1/\" with Path2 \"p2/\"","source":"bisync/operations.go:254"}
+{"time":"2026-11-29T17:57:29.272201643Z","level":"info","msg":"Copying Path2 files to Path1","source":"bisync/resync.go:44"}
+{"time":"2026-11-29T17:57:29.272260575Z","level":"info","msg":"- \u001b[34mPath2\u001b[0m    \u001b[35mResync is copying files to\u001b[0m         - \u001b[36mPath1\u001b[0m","source":"bisync/resync.go:104"}
+{"time":"2026-11-29T17:57:29.272811209Z","level":"info","msg":"There was nothing to transfer","source":"sync/sync.go:890"}
+{"time":"2026-11-29T17:57:29.273004019Z","level":"info","msg":"- \u001b[36mPath1\u001b[0m    \u001b[35mResync is copying files to\u001b[0m         - \u001b[36mPath2\u001b[0m","source":"bisync/resync.go:120"}
+{"time":"2026-11-29T17:57:29.273453055Z","level":"info","msg":"Copied (new)","size":7,"object":"n1.md","objectType":"*local.Object","source":"operations/copy.go:387"}
+{"time":"2026-11-29T17:57:29.273608332Z","level":"info","msg":"Copied (new)","size":7,"object":"n2.md","objectType":"*local.Object","source":"operations/copy.go:387"}
+{"time":"2026-11-29T17:57:29.273732874Z","level":"info","msg":"Copied (new)","size":7,"object":"n3.md","objectType":"*local.Object","source":"operations/copy.go:387"}
+{"time":"2026-11-29T17:57:29.273864918Z","level":"info","msg":"Resync updating listings","source":"bisync/resync.go:130"}
+{"time":"2026-11-29T17:57:29.275146079Z","level":"info","msg":"Validating listings for Path1 \"p1/\" vs Path2 \"p2/\"","source":"bisync/resync.go:164"}
+{"time":"2026-11-29T17:57:29.275530882Z","level":"info","msg":"\u001b[32mBisync successful\u001b[0m","source":"bisync/operations.go:234"}
+{"time":"2026-11-29T17:57:29.275608914Z","level":"info","msg":"\nTransferred:   \t         21 B / 21 B, 100%, 0 B/s, ETA -\nChecks:                 0 / 0, -, Listed 6\nTransferred:            3 / 3, 100%\nElapsed time:         0.0s\n\n","stats":{"bytes":21,"checks":0,"deletedDirs":0,"deletes":0,"elapsedTime":0.003300625,"errors":0,"eta":null,"fatalError":false,"listed":6,"renames":0,"retryError":false,"serverSideCopies":0,"serverSideCopyBytes":0,"serverSideMoveBytes":0,"serverSideMoves":0,"speed":0,"totalBytes":21,"totalChecks":0,"totalTransfers":3,"transferTime":0.000523658,"transfers":3,"updatedDirs":0},"source":"accounting/stats.go:554"}
