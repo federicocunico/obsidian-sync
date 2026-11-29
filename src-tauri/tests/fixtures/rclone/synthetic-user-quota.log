@@ -1,0 +1,2 @@
+{"time":"2026-11-29T18:00:00.000000000Z","level":"error","msg":"Failed to copy: googleapi: Error 403: The user's Drive storage quota has been exceeded., storageQuotaExceeded","object":"Attachments/big.pdf","objectType":"*local.Object","source":"operations/copy.go:425"}
+{"time":"2026-11-29T18:00:00.200000000Z","level":"error","msg":"Bisync critical error: bisync run had 1 errors","source":"bisync/operations.go:216"}

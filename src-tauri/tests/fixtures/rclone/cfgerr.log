@@ -1,0 +1,1 @@
+{"time":"2026-11-29T17:57:50.148319631Z","level":"critical","msg":"Failed to create file system for destination \"nonexist:foo\": didn't find section in config file (\"nonexist\")","source":"cmd/cmd.go:208"}

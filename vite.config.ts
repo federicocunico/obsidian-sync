@@ -1,0 +1,22 @@
+import { defineConfig } from "vitest/config";
+
+const host = process.env.TAURI_DEV_HOST;
+
+export default defineConfig({
+  clearScreen: false,
+  server: {
+    port: 1420,
+    strictPort: true,
+    host: host || false,
+    watch: { ignored: ["**/src-tauri/**"] },
+  },
+  build: {
+    target: "es2022",
+    outDir: "dist",
+    emptyOutDir: true,
+  },
+  test: {
+    include: ["src/**/*.test.ts"],
+    environment: "node",
+  },
+});
