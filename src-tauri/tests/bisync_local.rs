@@ -306,7 +306,9 @@ fn throttled(r: &Rig) -> Vec<String> {
         },
         BisyncOpts::default(),
     );
-    argv.extend(["--bwlimit".into(), "256K".into()]);
+    // Throttle so the transfer is still running when it is interrupted. On APFS the local
+    // backend copies server-side (clonefile), which is instant and ignores --bwlimit.
+    argv.extend(["--bwlimit".into(), "256K".into(), "--disable".into(), "Copy".into()]);
     argv
 }
 
