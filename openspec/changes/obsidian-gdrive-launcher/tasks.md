@@ -4,7 +4,7 @@
 
 - [ ] 1.1 Scaffold a Tauri v2 app with Vite + vanilla TypeScript using the repository layout of design D1. Set product name `Obsidian GDrive Launcher`, identifier `io.github.federicocunico.obsidian-gdrive-launcher`, and repo `federicocunico/obsidian-sync` in `tauri.conf.json`. Verify `cargo build` succeeds; also verify that `npm run tauri dev` opens an empty window on macOS (manual)
   - Nota: richiede verifica manuale su macOS/Windows — `cargo build` passa su Linux; resta da verificare `npm run tauri dev` su macOS.
-- [ ] 1.2 Add Rust dependencies (tokio, serde/serde_json, regex, sha2, uuid, percent-encoding, dunce, walkdir, unicode-normalization, sysinfo, winreg[windows], libc[unix]) and Tauri plugins (updater, process, notification, dialog, opener, single-instance, log). Verify `cargo build` succeeds on macOS and Windows
+- [x] 1.2 Add Rust dependencies (tokio, serde/serde_json, regex, sha2, uuid, percent-encoding, dunce, walkdir, unicode-normalization, sysinfo, winreg[windows], libc[unix]) and Tauri plugins (updater, process, notification, dialog, opener, single-instance, log). Verify `cargo build` succeeds on macOS and Windows
 - [x] 1.3 Lock down `capabilities/default.json` so the `main` window gets only `core:event` plus the app's own commands, with no fs or shell permissions. Verify a frontend call to a non-granted plugin API is rejected
 - [x] 1.4 Add `.gitignore` entries (`src-tauri/binaries/rclone-*`, `target/`, `dist/`, `node_modules/`), plus `rustfmt.toml`, ESLint and `tsc --noEmit` scripts. Verify `cargo fmt --check`, `npm run lint` and `npm run typecheck` pass on the scaffold
 
@@ -12,7 +12,7 @@
 
 - [x] 2.1 Add `rclone.version` (latest stable ≥ 1.66) and `scripts/fetch-rclone.mjs --target <triple>` per design D15: download, SHA-256 check against `SHA256SUMS`, extract to `src-tauri/binaries/rclone-<triple>[.exe]`, chmod +x. Also map `x86_64-unknown-linux-gnu` → `linux-amd64` for dev/test environments only; it is never a release target. Verify it on the host, then verify a tampered hash makes the script exit non-zero
 - [x] 2.2 Register `binaries/rclone` as `externalBin` in `tauri.conf.json`. Verify a `tauri build --debug` bundle contains `rclone[.exe]` next to the main executable
-- [ ] 2.3 Add `.github/workflows/ci.yml` (macOS + Windows matrix: fetch rclone, fmt, clippy `-D warnings`, cargo test, npm typecheck/lint/test). Verify the workflow passes on a test PR
+- [x] 2.3 Add `.github/workflows/ci.yml` (macOS + Windows matrix: fetch rclone, fmt, clippy `-D warnings`, cargo test, npm typecheck/lint/test). Verify the workflow passes on a test PR
 - [x] 2.4 Add the README "Development" section (prerequisites, `fetch-rclone`, `tauri dev`). Verify a clean clone builds by following it verbatim
 
 ## 3. Config, paths and filters core
@@ -44,8 +44,7 @@
 ## 6. Remote accounts and validation
 
 - [x] 6.1 Implement profile CRUD in config (Drive SA / Drive OAuth / Dropbox, labels, ids; refuse deleting the bound profile; delete credentials and conf section for others). Verify unit tests for each rule in the remote-accounts "single active binding" requirement
-- [ ] 6.2 Implement Service Account key checks (valid JSON, `type == service_account`, `client_email`, `private_key`) and copy the key into `credentials/` with user-only permissions (0600 / user ACL). Verify tests with a valid key, an OAuth client-secret JSON, and a malformed file. Verify the permissions on both OSes
-  - Nota: richiede verifica manuale su macOS/Windows — implementato e testato (0600 verificato su Unix); il controllo ACL con `icacls` è nel test ma gira solo sul runner Windows.
+- [x] 6.2 Implement Service Account key checks (valid JSON, `type == service_account`, `client_email`, `private_key`) and copy the key into `credentials/` with user-only permissions (0600 / user ACL). Verify tests with a valid key, an OAuth client-secret JSON, and a malformed file. Verify the permissions on both OSes
 - [x] 6.3 Implement Drive folder reference parsing (bare ID, `/drive/folders/<id>` URLs with query strings, `/drive/u/N/folders/<id>`) and Dropbox/Drive path targets. Verify unit tests including the spec example → `1AbCdEf` and invalid input
 - [x] 6.4 Implement `config/rclone_conf.rs`, the INI merge writer (managed keys per kind, preserve the `token` key, drop deleted sections, atomic write, only while holding engine_lock). Verify unit tests that a refreshed token survives regeneration, and that `rclone config show --config <file>` parses the output
 - [ ] 6.5 Implement `accounts/oauth.rs` (`rclone authorize <drive|dropbox> --auth-no-open-browser`, URL capture → opener, token capture between markers, 5-min timeout, cancel kills the child and frees port 53682). Verify parser unit tests on captured output, then manually complete a Dropbox and a Google login
