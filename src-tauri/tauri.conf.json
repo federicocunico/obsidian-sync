@@ -52,18 +52,6 @@
     },
     "externalBin": [
       "binaries/rclone"
-    ],
-    "createUpdaterArtifacts": true
-  },
-  "plugins": {
-    "updater": {
-      "endpoints": [
-        "https://github.com/federicocunico/obsidian-sync/releases/latest/download/latest.json"
-      ],
-      "pubkey": "",
-      "windows": {
-        "installMode": "passive"
-      }
-    }
+    ]
   }
 }

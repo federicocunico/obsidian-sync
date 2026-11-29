@@ -2,22 +2,17 @@
 
 ## Purpose
 
-Orchestrates the launcher's standard startup: update check, pre-launch sync, and opening Obsidian on the configured vault. It then watches the Obsidian process, syncing periodically while Obsidian runs and pushing a final sync when it exits.
+Orchestrates the launcher's standard startup: pre-launch sync and opening Obsidian on the configured vault. It then watches the Obsidian process, syncing periodically while Obsidian runs and pushing a final sync when it exits.
 
 ## ADDED Requirements
 
 ### Requirement: Standard launch sequence
-For an initialized configuration, startup SHALL run in this order: (1) update check, (2) pre-launch sync, (3) open Obsidian on the vault. A status window SHALL show the current step, and it SHALL hide automatically after Obsidian is opened.
+For an initialized configuration, startup SHALL run the pre-launch sync and then open Obsidian on the vault. The new-version check (updater-ci) runs in the background and SHALL NOT delay these steps. A status window SHALL show the current step, and it SHALL hide automatically after Obsidian is opened.
 
 #### Scenario: Happy path
 - **GIVEN** an initialized configuration, network available, no update available
 - **WHEN** the launcher starts
-- **THEN** the status window shows "Checking for updates", then "Syncing" with progress, then Obsidian opens on the vault and the status window hides while the tray icon remains
-
-#### Scenario: Update installed first
-- **GIVEN** a newer signed release is available
-- **WHEN** the launcher starts
-- **THEN** the update is installed and the application restarts, and the pre-launch sync and Obsidian launch happen only in the restarted version
+- **THEN** the status window shows "Syncing" with progress, then Obsidian opens on the vault and the status window hides while the tray icon remains
 
 ### Requirement: Pre-launch sync failure handling
 If the pre-launch sync does not end in Success or SuccessWithConflicts, the system SHALL NOT open Obsidian automatically. It SHALL show the cause with the actions "Retry", "Open Obsidian anyway", and "View log", plus "Recover" when the outcome is NeedsResync or SafetyStop.

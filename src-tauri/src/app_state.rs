@@ -23,11 +23,6 @@ pub enum Boot {
     Onboarding {
         decision: BootDecision,
     },
-    CheckingUpdates,
-    Updating {
-        downloaded: u64,
-        total: Option<u64>,
-    },
     Syncing,
     /// Pre-launch sync did not succeed: Retry / Open anyway / View log / Recover.
     Decision {
@@ -45,8 +40,8 @@ pub struct AppCore {
     pub coord: OnceLock<CoordinatorHandle>,
     pub boot: Mutex<Boot>,
     pub oauth: Mutex<Option<CancelHandle>>,
-    /// Last update-check problem shown in the status view ("Update could not be verified").
-    pub update_error: Mutex<Option<String>>,
+    /// A newer release found on GitHub (shown as a banner; the user installs it).
+    pub update_available: Mutex<Option<crate::update_check::UpdateInfo>>,
     /// Vault folder chosen in the wizard before an account is bound.
     pub pending_vault: Mutex<Option<String>>,
     /// Route the window should show once it has loaded.
@@ -64,7 +59,7 @@ impl AppCore {
             coord: OnceLock::new(),
             boot: Mutex::new(Boot::Starting),
             oauth: Mutex::new(None),
-            update_error: Mutex::new(None),
+            update_available: Mutex::new(None),
             pending_vault: Mutex::new(None),
             pending_route: Mutex::new(None),
         }
@@ -120,7 +115,8 @@ impl AppCore {
                     .profiles
                     .iter()
                     .map(|p| {
-                        profiles::load_client(&paths, &p.id).map(|c| (c.client_id, c.client_secret))
+                        crate::accounts::oauth_clients::effective(&paths, p)
+                            .map(|c| (c.client_id, c.client_secret))
                     })
                     .collect();
                 let inputs: Vec<_> =

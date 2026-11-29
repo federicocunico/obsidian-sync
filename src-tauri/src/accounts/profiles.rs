@@ -113,6 +113,8 @@ static DRIVE_URL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^https?://drive\.google\.com/(?:drive/(?:u/\d+/)?(?:folders|shared-drives)/([A-Za-z0-9_-]+)|open\?(?:.*&)?id=([A-Za-z0-9_-]+))").unwrap()
 });
 
+pub const DRIVE_LOGIN_PATH_ONLY: &str = "With Google login, enter a folder path under My Drive (for example Obsidian/MyVault). The launcher creates it and can only see the files it syncs itself.";
+
 pub const FOLDER_REF_FORMATS: &str = "Enter a Drive folder ID (e.g. 1AbCdEf…) or a folder URL such as https://drive.google.com/drive/folders/<id>";
 
 /// Extract a Drive folder ID from a bare ID or a Drive folder URL.
@@ -155,10 +157,9 @@ pub fn parse_target(
             folder_id: Some(parse_drive_folder_ref(input)?),
             path: String::new(),
         }),
-        ProfileKind::DriveOauth if as_folder_ref => Ok(RemoteTarget {
-            folder_id: Some(parse_drive_folder_ref(input)?),
-            path: String::new(),
-        }),
+        // drive.file scope: the launcher only sees folders it created itself, so a folder chosen
+        // by ID/URL would be invisible. Use a path; the launcher creates it.
+        ProfileKind::DriveOauth if as_folder_ref => Err(DRIVE_LOGIN_PATH_ONLY.into()),
         ProfileKind::DriveOauth | ProfileKind::DropboxOauth => Ok(RemoteTarget {
             folder_id: None,
             path: parse_remote_path(input)?,
@@ -493,13 +494,14 @@ mod tests {
                 path: "Obsidian/MyVault".into()
             }
         );
-        let t = parse_target(
+        assert!(parse_target(
             ProfileKind::DriveOauth,
             "https://drive.google.com/drive/folders/1AbCdEf",
             true,
         )
-        .unwrap();
-        assert_eq!(t.folder_id.as_deref(), Some("1AbCdEf"));
+        .is_err());
+        let t = parse_target(ProfileKind::DriveOauth, "/Obsidian/MyVault", false).unwrap();
+        assert_eq!(t.path, "Obsidian/MyVault");
     }
 
     fn two_profiles(p: &AppPaths) -> (Config, String, String) {

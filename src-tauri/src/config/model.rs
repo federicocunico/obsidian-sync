@@ -108,6 +108,16 @@ impl ProfileKind {
             ProfileKind::DropboxOauth => "dropbox",
         }
     }
+    /// Google Drive scope. User login uses `drive.file`: the launcher only sees the files it
+    /// created, and the scope is non-sensitive, so the OAuth app needs no Google verification.
+    /// Service Accounts keep `drive` (Shared Drive folders are shared with them explicitly).
+    pub fn drive_scope(self) -> Option<&'static str> {
+        match self {
+            ProfileKind::DriveServiceAccount => Some("drive"),
+            ProfileKind::DriveOauth => Some("drive.file"),
+            ProfileKind::DropboxOauth => None,
+        }
+    }
     pub fn display_name(self) -> &'static str {
         match self {
             ProfileKind::DriveServiceAccount => "Google Drive – Service Account",

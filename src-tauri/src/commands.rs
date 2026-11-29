@@ -54,7 +54,7 @@ pub struct StatusDto {
     pub app_version: String,
     pub engine_version: Option<String>,
     pub engine_error: Option<String>,
-    pub update_error: Option<String>,
+    pub update_available: Option<crate::update_check::UpdateInfo>,
     pub bound_label: Option<String>,
 }
 
@@ -67,7 +67,7 @@ pub fn get_status(app: AppHandle, core: Core<'_>) -> StatusDto {
         app_version: app.package_info().version.to_string(),
         engine_version: core.runner.version(),
         engine_error: core.runner.engine_error(),
-        update_error: core.update_error.lock().unwrap().clone(),
+        update_available: core.update_available.lock().unwrap().clone(),
         bound_label: cfg
             .vault
             .as_ref()
@@ -191,6 +191,8 @@ pub struct ProfilesDto {
     pub profiles: Vec<Profile>,
     pub bound: Option<String>,
     pub pending_vault: Option<String>,
+    /// Google browser login works without the user's own OAuth client in this build.
+    pub google_login_ready: bool,
 }
 
 #[tauri::command]
@@ -200,6 +202,7 @@ pub fn list_profiles(core: Core<'_>) -> ProfilesDto {
         bound: profiles::bound_profile_id(&cfg).map(String::from),
         profiles: cfg.profiles,
         pending_vault: core.pending_vault.lock().unwrap().clone(),
+        google_login_ready: crate::accounts::oauth_clients::login_ready(ProfileKind::DriveOauth),
     }
 }
 
@@ -245,7 +248,8 @@ pub async fn start_oauth(app: AppHandle, core: Core<'_>, input: OauthInput) -> R
     if !kind.is_oauth() {
         return Err("Not a user-login account type".into());
     }
-    let client = match (&input.client_id, &input.client_secret) {
+    // The user's own client (advanced setting), stored with the profile.
+    let custom = match (&input.client_id, &input.client_secret) {
         (Some(id), Some(s)) if !id.trim().is_empty() && !s.trim().is_empty() => Some(OauthClient {
             client_id: id.trim().into(),
             client_secret: s.trim().into(),
@@ -254,6 +258,12 @@ pub async fn start_oauth(app: AppHandle, core: Core<'_>, input: OauthInput) -> R
             .as_ref()
             .and_then(|p| profiles::load_client(&core.paths, &p.id)),
     };
+    let client = custom
+        .clone()
+        .or_else(|| crate::accounts::oauth_clients::bundled(kind));
+    if kind == ProfileKind::DriveOauth && client.is_none() {
+        return Err(crate::accounts::oauth_clients::GOOGLE_NOT_CONFIGURED.into());
+    }
     let (handle, rx) = CancelHandle::new();
     *core.oauth.lock().unwrap() = Some(handle.clone());
     let (_, log_path) = core
@@ -264,6 +274,7 @@ pub async fn start_oauth(app: AppHandle, core: Core<'_>, input: OauthInput) -> R
     let res = oauth::login(
         &*core.runner,
         kind.rclone_backend(),
+        kind.drive_scope(),
         client
             .as_ref()
             .map(|c| (c.client_id.clone(), c.client_secret.clone())),
@@ -307,7 +318,7 @@ pub async fn start_oauth(app: AppHandle, core: Core<'_>, input: OauthInput) -> R
     let profile = match existing {
         Some(p) => p,
         None => {
-            profiles::add_oauth_profile(&mut cfg, &core.paths, kind, &input.label, client, None)?
+            profiles::add_oauth_profile(&mut cfg, &core.paths, kind, &input.label, custom, None)?
         }
     };
     core.persist(cfg, Some((profile.id.clone(), login.token)))
@@ -566,6 +577,24 @@ pub async fn pick_key_file(app: AppHandle) -> Option<String> {
             );
         });
     rx.await.ok().flatten()
+}
+
+/// Open the installer download (or release page) of the available update in the browser.
+#[tauri::command]
+pub fn open_update(app: AppHandle, core: Core<'_>) -> Res<()> {
+    let info = core
+        .update_available
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or("No update available")?;
+    let url = info.download_url.unwrap_or(info.page_url);
+    if !crate::update_check::is_allowed_url(&url) {
+        return Err("Unexpected download link".into());
+    }
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

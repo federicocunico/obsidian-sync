@@ -46,9 +46,13 @@ export function statusView(root: HTMLElement, st: StatusDto, guidance: OpenResul
   const parts: (HTMLElement | null)[] = [];
   const label = bootLabel(boot);
   parts.push(h("h2", {}, label || "Status"));
-  if (st.update_error) parts.push(banner("warn", st.update_error));
+  const up = st.update_available;
+  if (up) {
+    parts.push(banner("info", S.update.available(up.version), " ",
+      up.download_url ? button(S.update.download, () => void api.openUpdate(), "small") : button(S.update.page, () => void api.openUpdate(), "small"),
+      h("div", { class: "muted" }, S.update.howto)));
+  }
   if (st.engine_error) parts.push(banner("error", st.engine_error));
-  if (boot.stage === "updating") parts.push(h("progress", { max: String(boot.total ?? 1), value: boot.total ? boot.downloaded : undefined }));
   if (c?.progress && c.running) parts.push(progressBlock(c.progress));
   if (c?.quitting) parts.push(banner("info", "Finishing sync…"));
   if (guidance) parts.push(obsidianGuidance(guidance));

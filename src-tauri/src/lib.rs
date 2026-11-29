@@ -11,7 +11,7 @@ pub mod startup;
 pub mod startup_flow;
 pub mod sync;
 pub mod tray;
-pub mod updater;
+pub mod update_check;
 
 use std::sync::Arc;
 
@@ -37,8 +37,6 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_process::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
@@ -91,6 +89,7 @@ pub fn run() {
             commands::pick_folder,
             commands::pick_key_file,
             commands::open_external,
+            commands::open_update,
             commands::prelaunch_action,
             commands::finish_onboarding,
             commands::quit_app,

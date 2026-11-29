@@ -36,15 +36,15 @@ export interface CoordStatus {
 export type WizardStep = "vault" | "account" | "interval" | "initial_resync";
 export type BootDecision = { kind: "onboarding"; step: WizardStep; notice: string | null } | { kind: "launch" };
 export type Boot =
-  | { stage: "starting" } | { stage: "onboarding"; decision: BootDecision } | { stage: "checking_updates" }
-  | { stage: "updating"; downloaded: number; total: number | null } | { stage: "syncing" }
+  | { stage: "starting" } | { stage: "onboarding"; decision: BootDecision } | { stage: "syncing" }
   | { stage: "decision"; summary: RunSummary } | { stage: "launching" } | { stage: "resident" };
 
 export interface StatusDto {
   coord: CoordStatus | null; boot: Boot; app_version: string; engine_version: string | null;
-  engine_error: string | null; update_error: string | null; bound_label: string | null;
+  engine_error: string | null; update_available: UpdateInfo | null; bound_label: string | null;
 }
 
+export interface UpdateInfo { version: string; page_url: string; download_url: string | null; asset_name: string | null }
 export interface RemoteTarget { folder_id: string | null; path: string }
 export interface Profile {
   id: string; label: string; kind: ProfileKind; client_email: string | null; shared_drive_id: string | null;
@@ -56,7 +56,7 @@ export interface Config {
   sync: { interval_min: number; extra_excludes: string[] };
   profiles: Profile[];
 }
-export interface ProfilesDto { profiles: Profile[]; bound: string | null; pending_vault: string | null }
+export interface ProfilesDto { profiles: Profile[]; bound: string | null; pending_vault: string | null; google_login_ready: boolean }
 
 export type Step = "config" | "connect" | "target" | "quota" | "write_probe";
 export type StepStatus = "running" | "passed" | "warning" | "not_reported" | "failed" | "not_run";

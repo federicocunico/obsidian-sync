@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   Config, CoordStatus, OauthState, OpenResult, PreviewDto, Profile, ProfileKind, ProfilesDto, Progress,
-  RemoteTarget, RunSummary, SaveResult, StatusDto, StepResult, ValidationReport, VaultCheck, Boot,
+  RemoteTarget, RunSummary, SaveResult, StatusDto, StepResult, UpdateInfo, ValidationReport, VaultCheck, Boot,
 } from "./types";
 
 export const api = {
@@ -36,6 +36,7 @@ export const api = {
   openLogDir: () => invoke<void>("open_log_dir"),
   pickFolder: () => invoke<string | null>("pick_folder"),
   pickKeyFile: () => invoke<string | null>("pick_key_file"),
+  openUpdate: () => invoke<void>("open_update"),
   openExternal: (which: "obsidian_download" | "readme_accounts" | "readme_install") =>
     invoke<void>("open_external", { which }),
   prelaunchAction: (action: "retry" | "open_anyway") => invoke<void>("prelaunch_action", { action }),
@@ -54,8 +55,7 @@ export const events = {
   navigate: (f: (route: string) => void) => listen<string>("ui://navigate", (e) => f(e.payload)),
   runFinished: (f: (s: RunSummary) => void) => listen<RunSummary>("run://finished", (e) => f(e.payload)),
   guidance: (f: () => void) => listen<null>("obsidian://guidance", () => f()),
-  update: (f: (p: { version: string; downloaded: number; total: number | null }) => void) =>
-    listen<{ version: string; downloaded: number; total: number | null }>("update://progress", (e) => f(e.payload)),
+  updateAvailable: (f: (u: UpdateInfo) => void) => listen<UpdateInfo>("update://available", (e) => f(e.payload)),
 };
 
 export type { UnlistenFn };

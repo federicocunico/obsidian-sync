@@ -25,8 +25,6 @@ export const S = {
   phases: { starting: "Starting", listing: "Listing files", transferring: "Transferring", finalizing: "Finalizing" } satisfies Record<Phase, string>,
   boot: {
     starting: "Starting…",
-    checkingUpdates: "Checking for updates",
-    updating: "Installing update",
     syncing: "Syncing",
     launching: "Opening Obsidian",
     decision: "Sync did not complete",
@@ -53,6 +51,12 @@ export const S = {
     write_probe: "Write probe",
   } satisfies Record<Step, string>,
   nav: { status: "Status", settings: "Settings", logs: "Logs" },
+  update: {
+    available: (v: string) => `Version ${v} is available.`,
+    download: "Download installer",
+    page: "Open release page",
+    howto: "Run the downloaded installer after quitting the launcher (tray → Quit). Your settings are kept.",
+  },
   obsidian: {
     notInstalled: "Obsidian is required to open your vault. Syncing keeps working without it.",
     download: "Download Obsidian",

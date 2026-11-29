@@ -3,10 +3,9 @@
 A small desktop launcher (Windows 10/11 x64, macOS Apple Silicon and Intel) that replaces your
 Obsidian shortcut. It:
 
-1. checks for a signed update,
-2. pulls the latest vault from Google Drive or Dropbox **before** Obsidian opens,
-3. opens Obsidian on the vault,
-4. keeps syncing every few minutes while Obsidian runs, and pushes the final changes when you
+1. pulls the latest vault from Google Drive or Dropbox **before** Obsidian opens,
+2. opens Obsidian on the vault,
+3. keeps syncing every few minutes while Obsidian runs, and pushes the final changes when you
    quit Obsidian.
 
 All syncing is done by a bundled, pinned [rclone](https://rclone.org) using `rclone bisync`.
@@ -49,7 +48,7 @@ The installers are **not code-signed** (v1), so the OS warns on first launch.
 
 3. Open the app. It shows the setup wizard, then lives in the menu bar (no Dock icon).
 
-Later updates are installed by the launcher itself and do not need this step again.
+Repeat the `xattr` step after installing a new version.
 
 ### Windows
 
@@ -82,6 +81,13 @@ Later updates are installed by the launcher itself and do not need this step aga
   (`CON`, `NUL`, …) or case-only differences are reported in the status window. They still sync
   (Windows sees look-alike characters), but you may want to rename them.
 
+### Updates
+
+The launcher checks GitHub for a newer release at start and once a day. When there is one, the
+status window shows **Version X is available** with a **Download installer** button for your
+system (and a notification). Quit the launcher from the tray, run the downloaded installer, and
+start it again: settings, accounts and sync state are kept. Nothing is installed automatically.
+
 ## Accounts
 
 You can store several accounts; exactly one is bound to the vault. Every account must pass a
@@ -89,23 +95,29 @@ You can store several accounts; exactly one is bound to the vault. Every account
 be used. Failures show the cause, the raw error and suggested fixes, and are written to a
 diagnostics log (**Logs** in the tray).
 
-### Google Drive – user login (recommended for personal Gmail / Google One)
+### Google Drive – user login (recommended)
 
 1. In the wizard (or Settings → Accounts) choose **Google Drive – user login** and click
    **Log in with browser**.
-2. Approve access in the browser page that opens. Waiting times out after 5 minutes.
-3. Enter the remote folder: a folder URL/ID, or a path under My Drive such as
-   `Obsidian/MyVault` (the launcher offers to create a missing path).
+2. Sign in with your Google account in the browser page that opens and allow access.
+   Waiting times out after 5 minutes.
+3. Enter the remote folder as a path under My Drive, for example `Obsidian/MyVault`. The
+   launcher creates it.
 
-Files are stored with your own Drive quota.
+Files use your own Drive / Google One storage.
 
-**Own OAuth client (advanced, recommended):** by default rclone's shared Google client is used.
-It is rate-limited, and rclone announces that it will be retired during 2026. To use your own:
-in [Google Cloud Console](https://console.cloud.google.com/) create a project, enable the
-**Google Drive API**, configure the OAuth consent screen (External, add yourself as a test
-user), then create **OAuth client ID → Desktop app**. Paste the client ID and secret under
-**Advanced: use your own OAuth client** when adding the account. See also
-[rclone: making your own client ID](https://rclone.org/drive/#making-your-own-client-id).
+The launcher asks only for the `drive.file` permission: it can see and change **only the files
+it created itself**, never the rest of your Drive. Consequences:
+
+- Keep the vault in its local folder the first time: the initial sync uploads it. A vault that
+  was uploaded to Drive by another tool (e.g. Google Drive for desktop) is not visible to the
+  launcher; download it locally first, then run the initial sync into a new remote folder.
+- Every machine logs in with the same Google account and uses the same remote path.
+
+Official releases include the project's own Google OAuth client, so there is nothing to
+configure. If a build does not (the login form says so), create your own client as described
+in [Maintainers → Google login](#google-login-oauth-client) and paste its ID and secret into the
+login form.
 
 ### Google Drive – Service Account + Shared Drive (Google Workspace)
 
@@ -130,8 +142,9 @@ delete the downloaded file.
 
 ### Dropbox
 
-Choose **Dropbox**, click **Log in with browser**, approve access, and enter the folder path,
-e.g. `/Obsidian/MyVault` (the launcher offers to create it).
+Choose **Dropbox**, click **Log in with browser**, sign in to Dropbox in the browser page that
+opens and allow access, then enter the folder path, e.g. `/Obsidian/MyVault` (the launcher
+offers to create it). Your Dropbox password is never entered in the launcher.
 
 ### Where things are stored
 
@@ -193,43 +206,56 @@ version in `src-tauri/tests/fixtures/rclone/`.
 
 Layout: `src-tauri/src/` (Rust backend: `rclone/` runner and parsing, `sync/` coordinator and
 classification, `accounts/` profiles, login and validation, `obsidian/` integration, `tray.rs`,
-`updater.rs`, `commands.rs`), `src/` (TypeScript UI), `scripts/`, `.github/workflows/`. The
+`update_check.rs`, `commands.rs`), `src/` (TypeScript UI), `scripts/`, `.github/workflows/`. The
 design and specs are in `openspec/`.
 
 ## Maintainers: releases and secrets
 
 Releases are built by `.github/workflows/release.yml` when a tag `v*` is pushed. It checks that
-the tag matches the version in all three manifests and that the signing key is configured,
-builds the Windows (`.msi`, `.exe`) and macOS (two `.dmg`) installers with signed updater
-bundles, uploads them to a **draft** release with a merged `latest.json`, and publishes the
-release only when every build succeeded.
+the tag matches the version in all three manifests, builds the Windows (`.msi`, `.exe`) and
+macOS (two `.dmg`) installers, uploads them to a **draft** release, and publishes the release
+only when every build succeeded. There is no update signing: the app only links to the new
+installer on GitHub and the user runs it.
 
-### One-time setup: updater signing key
+### Google login (OAuth client)
 
-The app only installs updates signed with this key. Generate it **on your machine** (never
-commit the private key):
+Browser login to Google Drive needs an OAuth client owned by the project. rclone's shared
+Google client is being retired by rclone during 2026, so the launcher never uses it. One-time
+setup (about 10 minutes, free):
 
-```bash
-npm ci && npx tauri signer generate -w ~/.tauri/obsidian-gdrive-launcher.key
-```
+1. Open [Google Cloud Console](https://console.cloud.google.com/), create a project (e.g.
+   `obsidian-gdrive-launcher`).
+2. **APIs & Services → Library**: enable **Google Drive API**.
+3. **Google Auth Platform → Branding** (OAuth consent screen): app name, support email and
+   developer contact. Audience: **External**.
+4. **Google Auth Platform → Data access**: add the scope
+   `https://www.googleapis.com/auth/drive.file` only. It is a *non-sensitive* scope, so the app
+   needs no Google verification or security assessment.
+5. **Google Auth Platform → Audience**: click **Publish app** so the status is **In
+   production**. Do not leave it in *Testing*: in Testing, Google expires refresh tokens after 7
+   days and only listed test users can log in.
+6. **Google Auth Platform → Clients → Create client**: type **Desktop app**. Copy the client ID
+   and client secret. Desktop clients use the loopback redirect (`http://127.0.0.1:53682/`)
+   that rclone uses; nothing else to configure.
+7. In GitHub open **Settings → Secrets and variables → Actions → Secrets** and add:
+   - `OGL_GOOGLE_CLIENT_ID`: the client ID
+   - `OGL_GOOGLE_CLIENT_SECRET`: the client secret
 
-Choose a password when asked. This creates `~/.tauri/obsidian-gdrive-launcher.key` (private)
-and `~/.tauri/obsidian-gdrive-launcher.key.pub` (public). Keep a backup of the private key and
-its password: if you lose them, installed apps can no longer be updated.
+The next release embeds them. Google treats the secret of a desktop client as not
+confidential (it ships inside every installed app); keeping it in GitHub secrets just keeps it
+out of the repository. If the secrets are missing, the release still builds, the `verify` job
+prints a warning, and Google login asks users for their own client.
 
-Then in GitHub open **Settings → Secrets and variables → Actions**:
+### Dropbox login (optional own app)
 
-1. **Secrets** tab → **New repository secret**:
-   - `TAURI_SIGNING_PRIVATE_KEY`: the full content of `~/.tauri/obsidian-gdrive-launcher.key`
-   - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`: the password you chose
-2. **Variables** tab → **New repository variable**:
-   - `TAURI_UPDATER_PUBKEY`: the full content of `~/.tauri/obsidian-gdrive-launcher.key.pub`
-
-   Alternatively commit the public key in `src-tauri/tauri.conf.json` under
-   `plugins.updater.pubkey` (it is public); a committed key takes precedence over the variable.
-
-`GITHUB_TOKEN` is provided automatically; no other secret is needed. Builds are not
-code-signed or notarized (see [Install](#install)).
+Without configuration the launcher uses rclone's Dropbox app, which uses Dropbox's current
+model (scoped access, short-lived tokens with offline refresh). To use your own app instead:
+create a **Scoped access** app at [dropbox.com/developers/apps](https://www.dropbox.com/developers/apps)
+with **Full Dropbox** access, enable the permissions rclone requests (`files.metadata.write`,
+`files.content.write`, `files.content.read`, `sharing.write`, `account_info.read`), add the
+redirect URI
+`http://localhost:53682/`, apply for production when you need more than 500 users, then add the
+secrets `OGL_DROPBOX_APP_KEY` and `OGL_DROPBOX_APP_SECRET`.
 
 ### Cutting a release
 
@@ -242,13 +268,12 @@ code-signed or notarized (see [Install](#install)).
    git tag v0.1.0 && git push origin v0.1.0
    ```
 
-3. Watch **Actions → Release**. When it finishes, the release contains the installers,
-   `*.sig` updater signatures and `latest.json` with `windows-x86_64`, `darwin-aarch64` and
-   `darwin-x86_64`. Tags with a `-` (e.g. `v0.2.0-rc.1`) are published as pre-releases, which
-   the in-app updater ignores.
+3. Watch **Actions → Release**. When it finishes, the release contains the installers. Tags
+   with a `-` (e.g. `v0.2.0-rc.1`) are published as pre-releases, which the in-app update
+   banner ignores.
 
-A mismatched tag or a missing secret fails the `verify` job before anything is built. To roll
-back, publish a higher version; the updater never downgrades.
+A mismatched tag fails the `verify` job before anything is built. Installed launchers show the
+new version within a day (or at next start).
 
 ### Bumping rclone
 

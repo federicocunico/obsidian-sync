@@ -57,7 +57,7 @@ pub fn managed_keys(input: &SectionInput<'_>) -> Section {
     let push = |keys: &mut Section, k: &str, v: &str| keys.push((k.into(), v.into()));
     match p.kind {
         ProfileKind::DriveServiceAccount | ProfileKind::DriveOauth => {
-            push(&mut keys, "scope", "drive");
+            push(&mut keys, "scope", p.kind.drive_scope().unwrap_or("drive"));
             if let Some(f) = &input.service_account_file {
                 push(&mut keys, "service_account_file", f);
             }
@@ -217,6 +217,10 @@ mod tests {
                 client: Some(("cid".into(), "csecret".into())),
                 new_token: Some("{}".into()),
             }],
+        );
+        assert!(
+            out.contains("scope = drive.file\n"),
+            "user login uses drive.file: {out}"
         );
         assert!(out.contains("client_id = cid\n"));
         assert!(out.contains("client_secret = csecret\n"));

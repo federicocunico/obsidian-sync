@@ -14,7 +14,7 @@ export interface AccountsOptions {
 }
 
 export function accountsView(root: HTMLElement, opts: AccountsOptions): () => void {
-  let data: ProfilesDto = { profiles: [], bound: null, pending_vault: null };
+  let data: ProfilesDto = { profiles: [], bound: null, pending_vault: null, google_login_ready: true };
   let selected: string | null = null;
   let report: ValidationReport | null = null;
   let live: StepResult[] = [];
@@ -96,19 +96,17 @@ export function accountsView(root: HTMLElement, opts: AccountsOptions): () => vo
     const isDrive = p.kind !== "dropbox_oauth";
     const sa = p.kind === "drive_service_account";
     const current = p.target ? (p.target.folder_id ?? `/${p.target.path}`) : "";
-    const input = h("input", { type: "text", value: current, placeholder: sa ? "Folder ID or https://drive.google.com/drive/folders/…" : isDrive ? "Folder ID/URL, or a path under My Drive" : "/Obsidian/MyVault" });
-    const asRef = h("select", {},
-      h("option", { value: "path", selected: !p.target?.folder_id }, "Path"),
-      h("option", { value: "ref", selected: !!p.target?.folder_id }, "Folder ID / URL"));
-    return h("div", { class: "row" },
+    const input = h("input", { type: "text", value: current, placeholder: sa ? "Folder ID or https://drive.google.com/drive/folders/…" : isDrive ? "Path under My Drive, e.g. Obsidian/MyVault" : "/Obsidian/MyVault" });
+    return h("div", {},
+      isDrive && !sa ? h("p", { class: "muted" }, "With Google login the launcher creates this folder and only sees the files it syncs itself. To bring an existing vault, keep it in the local vault folder: the initial sync uploads it.") : null,
+      h("div", { class: "row" },
       h("label", {}, "Remote folder ", input),
-      isDrive && !sa ? asRef : null,
       button("Save folder", () => act(async () => {
-        await api.setProfileTarget(p.id, input.value, sa || (isDrive && asRef.value === "ref"));
+        await api.setProfileTarget(p.id, input.value, sa);
         report = null;
         await load();
       }), "", busy),
-    );
+    ));
   }
 
   function detail(p: Profile): HTMLElement {
@@ -180,7 +178,11 @@ export function accountsView(root: HTMLElement, opts: AccountsOptions): () => vo
     return h("section", { class: "card" },
       h("h3", {}, S.kinds[kind]),
       h("label", {}, "Label ", label),
-      kind === "drive_oauth" ? h("details", {}, h("summary", {}, "Advanced: use your own OAuth client"), cid, csec) : null,
+      kind === "drive_oauth" && !data.google_login_ready
+        ? h("div", {},
+          banner("warn", "Google login is not configured in this build. Enter your own Google OAuth client (Desktop app) below — see the README, Accounts."),
+          cid, csec)
+        : kind === "drive_oauth" ? h("details", {}, h("summary", {}, "Advanced: use your own OAuth client"), cid, csec) : null,
       oauthMsg ? h("p", { class: "muted" }, oauthMsg) : null,
       h("div", { class: "row" },
         button("Log in with browser", () => act(async () => {

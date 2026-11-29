@@ -79,7 +79,7 @@
 - [ ] 9.3 Implement `obsidian/monitor.rs` (5 s sysinfo polling, exact main-executable match, two-absent-polls debounce, Running → Closed sends Final). Verify state-machine unit tests with a fake process source, then manually that quitting Obsidian triggers exactly one final sync
   - Nota: richiede verifica manuale su macOS/Windows — implementato, unit test della state machine con sorgente fittizia passano; manca la prova manuale con Obsidian reale.
 - [x] 9.4 Implement the scheduler (interval from last run end, only while Obsidian is running and not paused, re-arm on config change, fire immediately if the deadline passed after wake). Verify tests with an injectable clock
-- [ ] 9.5 Implement the startup state machine of design D12 (update check → pre-launch sync → launch → resident), the pre-launch failure decision UI (Retry / Open anyway / View log / Recover), and second-instance relaunch behaviour. Verify manually: happy path, offline start, conflicts at start, and a double-click on the shortcut while in the tray
+- [ ] 9.5 Implement the startup state machine of design D12 (pre-launch sync → launch → resident, background new-version check), the pre-launch failure decision UI (Retry / Open anyway / View log / Recover), and second-instance relaunch behaviour. Verify manually: happy path, offline start, conflicts at start, and a double-click on the shortcut while in the tray
 - [ ] 9.6 Document in the README the launcher-as-Obsidian-shortcut usage, the one-time "Open folder as vault" step, and the per-app (not per-vault) monitoring limitation. Verify the README steps on a fresh macOS user
   - Nota: richiede verifica manuale su macOS/Windows — sezione "Using it" scritta; da provare su un utente macOS pulito.
 
@@ -93,17 +93,17 @@
 
 - [ ] 11.1 Implement tray Quit: a final sync if Obsidian is running, then wait up to 60 s for an active run with "Finishing sync…", terminate after the timeout, log the interruption, then exit. Verify manually for both quit scenarios in the tray-ui spec, and that the next start recovers without resync
 
-## 12. Auto-updater
+## 12. New-version notification and OAuth clients
 
-- [ ] 12.1 Generate the updater keypair, commit the public key and configure `plugins.updater` (GitHub `latest.json` endpoint, Windows `installMode: passive`, `createUpdaterArtifacts: true`). Verify `tauri build` emits signed updater artifacts locally with the key in env
-- [ ] 12.2 Implement `updater.rs` (10 s check timeout, download progress to the status view, verify+install+restart, "Update could not be verified" on signature failure, log-and-continue on any other error), invoked before the coordinator accepts requests. Verify manually with a local static server serving a crafted `latest.json`: a valid update, a bad signature, and an unreachable feed
-- [ ] 12.3 Add the README maintainer section (key generation, repository secrets, version bump in three manifests, rclone version bump requiring fixture re-recording). Verify the checklist against task 13.2
-  - Nota: richiede verifica manuale su macOS/Windows — sezione Maintainers scritta (chiave, secret, variabile, versioni, bump rclone); da verificare contro la release 13.2.
+- [x] 12.1 Remove `tauri-plugin-updater`/`process` and the updater config; implement `update_check.rs` (GitHub latest-release query with 10 s timeout at boot and daily, semantic version compare ignoring drafts/pre-releases, per-platform installer selection, allow-listed links) and the status-view banner with "Download installer". Verify unit tests on recorded release JSON for all three platforms, newer/same/older/pre-release, and rejected foreign links
+- [x] 12.2 Embed the project's OAuth clients at build time (`OGL_GOOGLE_CLIENT_*`, optional `OGL_DROPBOX_APP_*`), use `drive.file` for Google login with the client passed to `rclone authorize` as a base64 blob, refuse Google login without a client (no rclone shared Google client), and restrict Google-login targets to paths. Verify unit tests for the authorize argv, blob redaction, `scope = drive.file` in rclone.conf, path-only targets, and the generated consent URL (scope, client, loopback redirect)
+- [ ] 12.3 Add the README maintainer section (Google OAuth client setup incl. publishing status, optional Dropbox app, repository secrets, version bump in three manifests, rclone version bump requiring fixture re-recording). Verify the checklist against task 13.2
+  - Nota: richiede verifica manuale su macOS/Windows — sezione Maintainers scritta (client OAuth Google, app Dropbox opzionale, secret, versioni, bump rclone); da verificare contro la release 13.2.
 
 ## 13. Release CI
 
 - [x] 13.1 Add `.github/workflows/release.yml` per design D15 (verify job for tag/manifest versions and secrets; build matrix for aarch64/x86_64 macOS and x86_64 Windows with fetch-rclone and tauri-action into a draft release; publish job). Verify a mismatched tag fails in the verify job
-- [ ] 13.2 Run a full release dry run with a pre-release tag (e.g. `v0.0.1-rc.1`) on a fork or test repo. Verify the draft-then-published release contains `.msi`, `.exe`, two `.dmg` files, signed updater bundles, and a `latest.json` with `windows-x86_64`, `darwin-aarch64` and `darwin-x86_64`
+- [ ] 13.2 Run a full release dry run with a pre-release tag (e.g. `v0.0.1-rc.1`) on a fork or test repo. Verify the draft-then-published release contains `.msi`, `.exe` and two `.dmg` files
 - [ ] 13.3 Add README "Install" sections for unsigned builds (macOS `xattr -cr "/Applications/<App Name>.app"`, Windows SmartScreen "More info → Run anyway"). Verify by installing the 13.2 artifacts on a clean macOS and Windows machine
   - Nota: richiede verifica manuale su macOS/Windows — sezione Install scritta; va verificata installando gli artifact su macOS e Windows puliti.
 
@@ -111,7 +111,7 @@
 
 - [ ] 14.1 Two-machine round trip (macOS + Windows, the same Drive user-login account): edit on A, launch on B (pre-sync pulls the edit), edit on both offline, sync both. Verify the conflict copies appear on both machines with no lost edits, and `.obsidian/workspace.json` is never transferred
 - [ ] 14.2 Cross-OS filename check: create `Meeting 10:30.md` on macOS and sync to Windows. Verify macOS reports the hazard, Windows shows the decoded original name in the hazard list, and the file round-trips unchanged back to macOS
-- [ ] 14.3 Updater end-to-end: install `v0.0.1-rc.1`, publish `v0.0.1-rc.2`, start the launcher. Verify it updates and restarts before any sync, then syncs and opens Obsidian
+- [ ] 14.3 Update banner end-to-end: install `v0.1.0`, publish `v0.1.1`, start the launcher. Verify the banner and notification appear, "Download installer" downloads the right installer for the platform, and installing it keeps settings and sync state
 
 ## Workflow follow-up
 

@@ -100,7 +100,7 @@ void (async () => {
     guidance = await api.openObsidian().catch(() => null);
     void render(true);
   });
-  await events.update(async () => {
+  await events.updateAvailable(async () => {
     await refreshStatus();
     if (current === "status") void render();
   });

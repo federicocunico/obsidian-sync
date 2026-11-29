@@ -118,16 +118,24 @@ pub fn deletefile(target: &str) -> Vec<String> {
     ])
 }
 
-pub fn authorize(backend: &str, client: Option<(&str, &str)>) -> Vec<String> {
-    let mut v = vec![
-        "authorize".into(),
-        backend.into(),
-        "--auth-no-open-browser".into(),
-    ];
-    if let Some((id, secret)) = client {
-        v.push(id.into());
-        v.push(secret.into());
+/// `rclone authorize <backend> <base64 JSON blob>`: the blob carries the OAuth client and, for
+/// Drive, the scope (rclone v1.76 honours both; verified against the generated consent URL).
+pub fn authorize(backend: &str, scope: Option<&str>, client: Option<(&str, &str)>) -> Vec<String> {
+    use base64::Engine as _;
+    let mut v = vec!["authorize".into(), backend.into()];
+    let mut blob = serde_json::Map::new();
+    if let Some(s) = scope {
+        blob.insert("scope".into(), s.into());
     }
+    if let Some((id, secret)) = client {
+        blob.insert("client_id".into(), id.into());
+        blob.insert("client_secret".into(), secret.into());
+    }
+    if !blob.is_empty() {
+        let json = serde_json::Value::Object(blob).to_string();
+        v.push(base64::engine::general_purpose::STANDARD.encode(json));
+    }
+    v.push("--auth-no-open-browser".into());
     v
 }
 
@@ -219,8 +227,18 @@ mod tests {
             "deletefile p_a:x/.ogl-probe-1.tmp --drive-use-trash=false"
         );
         assert_eq!(
-            authorize("dropbox", None).join(" "),
+            authorize("dropbox", None, None).join(" "),
             "authorize dropbox --auth-no-open-browser"
         );
+        use base64::Engine as _;
+        let a = authorize("drive", Some("drive.file"), Some(("cid", "csec")));
+        assert_eq!(a.len(), 4);
+        let blob = base64::engine::general_purpose::STANDARD
+            .decode(&a[2])
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&blob).unwrap();
+        assert_eq!(v["scope"], "drive.file");
+        assert_eq!(v["client_id"], "cid");
+        assert_eq!(v["client_secret"], "csec");
     }
 }

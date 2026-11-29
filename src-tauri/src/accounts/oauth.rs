@@ -59,6 +59,7 @@ pub struct Login {
 pub async fn login<E: Engine>(
     engine: &E,
     backend: &str,
+    scope: Option<&str>,
     client: Option<(String, String)>,
     cancel: CancelHandle,
     cancel_rx: tokio::sync::watch::Receiver<Option<Duration>>,
@@ -91,6 +92,7 @@ pub async fn login<E: Engine>(
     );
     let argv = args::authorize(
         backend,
+        scope,
         client.as_ref().map(|(a, b)| (a.as_str(), b.as_str())),
     );
     let out = engine
@@ -198,6 +200,7 @@ mod tests {
             &eng,
             "dropbox",
             None,
+            None,
             h,
             rx,
             timeout,
@@ -235,5 +238,79 @@ mod tests {
         };
         assert!(matches!(res, Err(OauthState::TimedOut)));
         assert_eq!(states.last(), Some(&OauthState::TimedOut));
+    }
+
+    #[tokio::test]
+    async fn google_consent_url_uses_drive_file_and_our_client() {
+        let _port = PORT.lock().await;
+        let Some(bin) = test_binary() else { return };
+        let d = tempfile::tempdir().unwrap();
+        let cfg = d.path().join("rclone.conf");
+        std::fs::write(&cfg, "").unwrap();
+        let eng = Arc::new(RcloneRunner::new(bin, cfg));
+        let (h, rx) = CancelHandle::new();
+        let (url_tx, url_rx) = tokio::sync::oneshot::channel::<String>();
+        let url_tx = Arc::new(Mutex::new(Some(url_tx)));
+        let e2 = eng.clone();
+        let h2 = h.clone();
+        let job = tokio::spawn(async move {
+            login(
+                &*e2,
+                "drive",
+                Some("drive.file"),
+                Some((
+                    "123-test.apps.googleusercontent.com".into(),
+                    "GOCSPX-test".into(),
+                )),
+                h2,
+                rx,
+                Duration::from_secs(30),
+                None,
+                Arc::new(|_| {}),
+                Arc::new(move |u| {
+                    if let Some(tx) = url_tx.lock().unwrap().take() {
+                        let _ = tx.send(u.to_string());
+                    }
+                }),
+            )
+            .await
+        });
+        let local = tokio::time::timeout(Duration::from_secs(15), url_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .build()
+            .unwrap();
+        let resp = client.get(&local).send().await.unwrap();
+        let loc = resp
+            .headers()
+            .get("location")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        h.cancel(Duration::from_secs(2));
+        let _ = job.await;
+        assert!(loc.starts_with("https://accounts.google.com/"), "{loc}");
+        assert!(
+            loc.contains("scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fdrive.file"),
+            "{loc}"
+        );
+        assert!(
+            !loc.contains("auth%2Fdrive&") && !loc.ends_with("auth%2Fdrive"),
+            "{loc}"
+        );
+        assert!(
+            loc.contains("client_id=123-test.apps.googleusercontent.com"),
+            "{loc}"
+        );
+        assert!(
+            loc.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A53682%2F"),
+            "{loc}"
+        );
+        assert!(loc.contains("access_type=offline"), "{loc}");
     }
 }

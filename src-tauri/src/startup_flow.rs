@@ -13,7 +13,7 @@ use crate::obsidian::{monitor, registry};
 use crate::startup::{self, BootDecision};
 use crate::sync::coordinator::{self, CoordEvent, Hooks, Job, JobResult, SyncKind, SystemClock};
 use crate::sync::engine::EngineExecutor;
-use crate::{notify, tray, updater};
+use crate::{notify, tray, update_check};
 
 pub const QUIT_BUDGET: Duration = Duration::from_secs(60);
 
@@ -144,8 +144,42 @@ fn on_coord_event(app: &AppHandle, ev: CoordEvent) {
     }
 }
 
+/// Check GitHub for a newer release now and then once a day. Never blocks syncing and never
+/// installs anything: a newer version only shows a banner (and one notification).
+pub fn spawn_update_checks(app: AppHandle, core: Arc<AppCore>) {
+    tauri::async_runtime::spawn(async move {
+        let current = app.package_info().version.to_string();
+        let mut notified: Option<String> = None;
+        loop {
+            match update_check::check(&current).await {
+                Ok(Some(info)) => {
+                    log::info!("update available: {}", info.version);
+                    if notified.as_deref() != Some(info.version.as_str()) {
+                        let _ = app
+                            .notification()
+                            .builder()
+                            .title("Update available")
+                            .body(format!(
+                                "Version {} of Obsidian GDrive Launcher is available.",
+                                info.version
+                            ))
+                            .show();
+                        notified = Some(info.version.clone());
+                    }
+                    *core.update_available.lock().unwrap() = Some(info.clone());
+                    let _ = app.emit("update://available", info);
+                }
+                Ok(None) => {}
+                Err(e) => log::warn!("update check failed: {e}"),
+            }
+            tokio::time::sleep(update_check::RECHECK_EVERY).await;
+        }
+    });
+}
+
 /// Initial boot.
 pub async fn boot(app: AppHandle, core: Arc<AppCore>) {
+    spawn_update_checks(app.clone(), core.clone());
     if let Err(e) = core.runner.probe().await {
         log::error!("{e}");
     }
@@ -172,24 +206,6 @@ pub async fn boot(app: AppHandle, core: Arc<AppCore>) {
         }
         BootDecision::Launch => {
             show_route(&app, "#/status");
-            set_boot(&app, &core, Boot::CheckingUpdates);
-            match updater::check_and_install(&app).await {
-                updater::UpdateOutcome::Installed { version } => {
-                    log::info!("installed update {version}; restarting");
-                    app.restart();
-                }
-                updater::UpdateOutcome::NoUpdate => {}
-                updater::UpdateOutcome::Failed {
-                    reason,
-                    user_visible,
-                } => {
-                    log::warn!("update check failed: {reason}");
-                    if user_visible {
-                        *core.update_error.lock().unwrap() = Some(updater::UNVERIFIED.into());
-                    }
-                }
-            }
-            // Only now does the coordinator accept sync requests.
             start_coordinator(&app, &core);
             prelaunch_and_open(app, core).await;
         }

@@ -49,7 +49,17 @@ pub fn line(input: &str) -> String {
 
 /// Redact a command line for diagnostics.
 pub fn args(argv: &[String]) -> String {
-    line(&argv.join(" "))
+    // `rclone authorize <backend> <base64 blob>`: the blob contains the OAuth client secret.
+    let pos = argv.iter().position(|a| a == "authorize");
+    let masked: Vec<String> = argv
+        .iter()
+        .enumerate()
+        .map(|(i, a)| match pos {
+            Some(p) if i > p + 1 && !a.starts_with("--") => REDACTED.to_string(),
+            _ => a.clone(),
+        })
+        .collect();
+    line(&masked.join(" "))
 }
 
 #[cfg(test)]
@@ -113,6 +123,21 @@ mod tests {
             "drive".into(),
             "client_secret=GOCSPX-supersecret".into(),
         ]));
+    }
+
+    #[test]
+    fn authorize_blob_is_hidden() {
+        let a = args(&[
+            "rclone".into(),
+            "authorize".into(),
+            "drive".into(),
+            "eyJjbGllbnRfc2VjcmV0IjoiR09DU1BYLXN1cGVyc2VjcmV0In0=".into(),
+            "--auth-no-open-browser".into(),
+        ]);
+        assert_eq!(
+            a,
+            "rclone authorize drive [REDACTED] --auth-no-open-browser"
+        );
     }
 
     #[test]

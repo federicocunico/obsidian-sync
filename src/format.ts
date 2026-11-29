@@ -63,10 +63,6 @@ export function bootLabel(b: Boot): string {
   switch (b.stage) {
     case "starting":
       return S.boot.starting;
-    case "checking_updates":
-      return S.boot.checkingUpdates;
-    case "updating":
-      return S.boot.updating;
     case "syncing":
       return S.boot.syncing;
     case "launching":

@@ -69,7 +69,7 @@ For a Google Drive Service Account profile, the system SHALL require a target fo
 - **THEN** the field is rejected with an explanation of the expected formats
 
 ### Requirement: User-login (OAuth) accounts
-For Google Drive user-login and Dropbox profiles, the system SHALL open the provider's consent page in the default browser, wait for the local callback, and store the resulting long-lived token. The user SHALL be able to cancel. Waiting SHALL time out after 5 minutes.
+For Google Drive user-login and Dropbox profiles, the system SHALL open the provider's consent page in the default browser, wait for the local loopback callback, and store the resulting long-lived (refreshable) token. The user SHALL be able to cancel. Waiting SHALL time out after 5 minutes.
 
 #### Scenario: Successful login
 - **GIVEN** the user started a Dropbox login
@@ -86,8 +86,22 @@ For Google Drive user-login and Dropbox profiles, the system SHALL open the prov
 - **WHEN** any sync or validation runs
 - **THEN** the outcome is reported as an authentication failure with a "Log in again" action that re-runs the login for the same profile
 
+### Requirement: Login mechanisms that are not deprecated
+Browser login SHALL NOT depend on deprecated or retiring mechanisms. Google login SHALL use the project's own OAuth client (embedded at build time) or the user's own client, never rclone's shared Google client, and SHALL request only the non-sensitive `drive.file` scope. Dropbox login SHALL use the project's own app when configured, otherwise rclone's Dropbox app.
+
+#### Scenario: Google login without an embedded client
+- **GIVEN** a build without the project's Google OAuth client
+- **WHEN** the user starts a Google Drive login without entering their own client
+- **THEN** the login does not start and the user is told to enter their own OAuth client (with a pointer to the README)
+
+#### Scenario: Minimal Google permission
+- **GIVEN** the user starts a Google Drive login
+- **WHEN** the consent page opens
+- **THEN** it requests only access to the files the launcher creates (`drive.file`)
+
+
 ### Requirement: User-login target selection
-For user-login profiles, the system SHALL let the user choose the remote vault folder: for Google Drive as a folder ID/URL or a path under My Drive, for Dropbox as a path. A path that does not exist SHALL be created only after the user explicitly confirms.
+For user-login profiles, the system SHALL let the user choose the remote vault folder as a path: under My Drive for Google Drive (a folder ID/URL is rejected, because with `drive.file` the launcher can only see folders it created), and in Dropbox for Dropbox. A path that does not exist SHALL be created only after the user explicitly confirms.
 
 #### Scenario: Create missing Dropbox folder
 - **GIVEN** the user enters `/Obsidian/MyVault` for a Dropbox profile and the folder does not exist
