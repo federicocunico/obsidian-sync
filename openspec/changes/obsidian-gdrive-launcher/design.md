@@ -2,7 +2,7 @@
 
 ## Context
 
-Greenfield repository: only OpenSpec scaffolding exists, no application code. The motivation and scope are in `proposal.md`, and the behaviour contracts are in `specs/*/spec.md`. This document covers only how they are met.
+Greenfield repository (`github.com/federicocunico/obsidian-sync`, public): only OpenSpec scaffolding exists, no application code. Product name is `Obsidian GDrive Launcher`, and the bundle identifier is `io.github.federicocunico.obsidian-gdrive-launcher`; it determines the config/data dir paths, so it must not change after the first release. The motivation and scope are in `proposal.md`, and the behaviour contracts are in `specs/*/spec.md`. This document covers only how they are met.
 
 Constraints that shape the design:
 
@@ -322,7 +322,7 @@ The update check runs before the coordinator accepts any sync requests. That gua
 
 ### D14. Auto-update
 
-- **Plugins:** `tauri-plugin-updater` with `plugins.updater.endpoints = ["https://github.com/<owner>/<repo>/releases/latest/download/latest.json"]` and the base64 `pubkey`, plus `tauri-plugin-process` for restart. Set `bundle.createUpdaterArtifacts = true`.
+- **Plugins:** `tauri-plugin-updater` with `plugins.updater.endpoints = ["https://github.com/federicocunico/obsidian-sync/releases/latest/download/latest.json"]` and the base64 `pubkey`, plus `tauri-plugin-process` for restart. Set `bundle.createUpdaterArtifacts = true`.
 - **Windows:** `plugins.updater.windows.installMode = "passive"`.
 - **Flow:** `check()` wrapped in a 10 s timeout. If an update exists, `download_and_install` runs with chunk progress forwarded to the status view, then `app.restart()`. Signature failure surfaces as an error from the plugin and is reported as "Update could not be verified". Every other error is logged and the launch flow continues.
 - **Rollback:** publish a higher version. The updater never downgrades.
@@ -336,6 +336,7 @@ The update check runs before the coordinator accepts any sync requests. That gua
 | `aarch64-apple-darwin` | `osx-arm64` |
 | `x86_64-apple-darwin` | `osx-amd64` |
 | `x86_64-pc-windows-msvc` | `windows-amd64` |
+| `x86_64-unknown-linux-gnu` | `linux-amd64` (dev/test only, for cloud or Linux dev environments; never a release target) |
 
 It then downloads `https://downloads.rclone.org/v<ver>/rclone-v<ver>-<os>-<arch>.zip` and that version's `SHA256SUMS`, verifies the hash (failing on mismatch), extracts the binary to `src-tauri/binaries/rclone-<triple>[.exe]`, and sets the executable bit. The script is written in Node so that one script works on all runners and dev machines.
 
@@ -382,7 +383,5 @@ It then downloads `https://downloads.rclone.org/v<ver>/rclone-v<ver>-<os>-<arch>
 
 ## Open Questions
 
-- **Bundle identifier and product name.** These determine the config/data dir paths, so they must be fixed before the first public release. They are chosen during scaffolding, for example `io.github.<owner>.obsidian-gdrive-launcher`.
-- **GitHub `<owner>/<repo>`** for the updater endpoint, filled in during scaffolding.
 - **UI language.** v1 ships English with all strings centralized in one module. Adding Italian later is a data-only change.
 - **Exact pinned rclone version.** The latest stable at scaffolding time, ≥ 1.66.

@@ -2,14 +2,14 @@
 
 ## 1. Scaffolding
 
-- [ ] 1.1 Scaffold a Tauri v2 app with Vite + vanilla TypeScript using the repository layout of design D1. Confirm the bundle identifier, product name and GitHub `<owner>/<repo>` with the user and record them in `tauri.conf.json`. Verify `npm run tauri dev` opens an empty window on macOS
+- [ ] 1.1 Scaffold a Tauri v2 app with Vite + vanilla TypeScript using the repository layout of design D1. Set product name `Obsidian GDrive Launcher`, identifier `io.github.federicocunico.obsidian-gdrive-launcher`, and repo `federicocunico/obsidian-sync` in `tauri.conf.json`. Verify `cargo build` succeeds; also verify that `npm run tauri dev` opens an empty window on macOS (manual)
 - [ ] 1.2 Add Rust dependencies (tokio, serde/serde_json, regex, sha2, uuid, percent-encoding, dunce, walkdir, unicode-normalization, sysinfo, winreg[windows], libc[unix]) and Tauri plugins (updater, process, notification, dialog, opener, single-instance, log). Verify `cargo build` succeeds on macOS and Windows
 - [ ] 1.3 Lock down `capabilities/default.json` so the `main` window gets only `core:event` plus the app's own commands, with no fs or shell permissions. Verify a frontend call to a non-granted plugin API is rejected
 - [ ] 1.4 Add `.gitignore` entries (`src-tauri/binaries/rclone-*`, `target/`, `dist/`, `node_modules/`), plus `rustfmt.toml`, ESLint and `tsc --noEmit` scripts. Verify `cargo fmt --check`, `npm run lint` and `npm run typecheck` pass on the scaffold
 
 ## 2. rclone provisioning and PR CI
 
-- [ ] 2.1 Add `rclone.version` (latest stable ≥ 1.66) and `scripts/fetch-rclone.mjs --target <triple>` per design D15: download, SHA-256 check against `SHA256SUMS`, extract to `src-tauri/binaries/rclone-<triple>[.exe]`, chmod +x. Verify it on the host, then verify a tampered hash makes the script exit non-zero
+- [ ] 2.1 Add `rclone.version` (latest stable ≥ 1.66) and `scripts/fetch-rclone.mjs --target <triple>` per design D15: download, SHA-256 check against `SHA256SUMS`, extract to `src-tauri/binaries/rclone-<triple>[.exe]`, chmod +x. Also map `x86_64-unknown-linux-gnu` → `linux-amd64` for dev/test environments only; it is never a release target. Verify it on the host, then verify a tampered hash makes the script exit non-zero
 - [ ] 2.2 Register `binaries/rclone` as `externalBin` in `tauri.conf.json`. Verify a `tauri build --debug` bundle contains `rclone[.exe]` next to the main executable
 - [ ] 2.3 Add `.github/workflows/ci.yml` (macOS + Windows matrix: fetch rclone, fmt, clippy `-D warnings`, cargo test, npm typecheck/lint/test). Verify the workflow passes on a test PR
 - [ ] 2.4 Add the README "Development" section (prerequisites, `fetch-rclone`, `tauri dev`). Verify a clean clone builds by following it verbatim
