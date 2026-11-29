@@ -86,7 +86,12 @@ pub fn about(remote_root: &str) -> Vec<String> {
 }
 
 pub fn lsjson(target: &str, files_only: bool) -> Vec<String> {
-    let mut v = vec!["lsjson".into(), target.into(), "--max-depth".into(), "1".into()];
+    let mut v = vec![
+        "lsjson".into(),
+        target.into(),
+        "--max-depth".into(),
+        "1".into(),
+    ];
     if files_only {
         v.push("--files-only".into());
     }
@@ -201,7 +206,10 @@ mod tests {
     #[test]
     fn remote_targets() {
         assert_eq!(remote_target("p_a", ""), "p_a:");
-        assert_eq!(remote_target("p_a", "/Obsidian/MyVault/"), "p_a:Obsidian/MyVault");
+        assert_eq!(
+            remote_target("p_a", "/Obsidian/MyVault/"),
+            "p_a:Obsidian/MyVault"
+        );
     }
 
     #[test]

@@ -26,7 +26,11 @@ const MAX_STDOUT: usize = 8 * 1024 * 1024;
 pub fn sidecar_path() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?;
-    Some(dir.join(if cfg!(windows) { "rclone.exe" } else { "rclone" }))
+    Some(dir.join(if cfg!(windows) {
+        "rclone.exe"
+    } else {
+        "rclone"
+    }))
 }
 
 /// Requests a running child to stop. The value is the grace period before a hard kill.
@@ -43,7 +47,8 @@ impl CancelHandle {
     }
 }
 
-pub type EventSink = Arc<dyn Fn(&RcloneEvent) + Send + Sync>;
+/// Called for every parsed event, after it was added to the run accumulator.
+pub type EventSink = Arc<dyn Fn(&RcloneEvent, &Accumulator) + Send + Sync>;
 
 pub struct RunSpec {
     pub args: Vec<String>,
@@ -204,7 +209,10 @@ impl RcloneRunner {
         cmd.args(args);
         // Never let the user's own rclone environment leak in.
         for (k, _) in std::env::vars_os() {
-            if k.to_string_lossy().to_ascii_uppercase().starts_with("RCLONE_") {
+            if k.to_string_lossy()
+                .to_ascii_uppercase()
+                .starts_with("RCLONE_")
+            {
                 cmd.env_remove(&k);
             }
         }
@@ -255,7 +263,9 @@ impl RcloneRunner {
             Err(e) => {
                 log::error!("failed to start rclone: {e}");
                 if let Some(f) = log.as_mut() {
-                    let _ = f.write_all(format!("failed to start: {e}\n").as_bytes()).await;
+                    let _ = f
+                        .write_all(format!("failed to start: {e}\n").as_bytes())
+                        .await;
                 }
                 self.set_engine_error();
                 out.termination = Some(Termination::SpawnFailed);
@@ -313,7 +323,7 @@ impl RcloneRunner {
                             }
                             out.acc.push(&ev);
                             if let Some(sink) = &spec.on_event {
-                                sink(&ev);
+                                sink(&ev, &out.acc);
                             }
                         }
                         None => {
@@ -413,7 +423,10 @@ impl Engine for RcloneRunner {
 }
 
 /// Stop a child: SIGINT then SIGKILL after `grace` on Unix; TerminateProcess on Windows.
-pub async fn terminate(child: &mut Child, grace: Duration) -> std::io::Result<std::process::ExitStatus> {
+pub async fn terminate(
+    child: &mut Child,
+    grace: Duration,
+) -> std::io::Result<std::process::ExitStatus> {
     #[cfg(unix)]
     {
         if let Some(pid) = child.id() {
@@ -451,10 +464,14 @@ fn is_executable(p: &Path) -> bool {
 #[cfg(test)]
 pub(crate) fn test_binary() -> Option<PathBuf> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("binaries");
-    std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).find(|p| {
-        let n = p.file_name().unwrap().to_string_lossy();
-        n.starts_with("rclone-") && is_executable(p) && n.contains(host_os_tag())
-    })
+    std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| {
+            let n = p.file_name().unwrap().to_string_lossy();
+            n.starts_with("rclone-") && is_executable(p) && n.contains(host_os_tag())
+        })
 }
 
 #[cfg(test)]
@@ -635,7 +652,7 @@ mod tests {
         let out = r
             .run(RunSpec {
                 log_path: Some(log.clone()),
-                on_event: Some(Arc::new(move |e| {
+                on_event: Some(Arc::new(move |e, _| {
                     seen2.lock().unwrap().push(format!("{e:?}"));
                 })),
                 ..RunSpec::new(vec![

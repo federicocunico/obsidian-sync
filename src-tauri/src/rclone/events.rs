@@ -106,7 +106,8 @@ pub fn parse(line: &str) -> RcloneEvent {
     let trimmed = line.trim();
     if trimmed.starts_with('{') {
         if let Ok(j) = serde_json::from_str::<JsonLine>(trimmed) {
-            if let Some(stats) = j.stats {
+            if let Some(mut stats) = j.stats {
+                stats.last_error = stats.last_error.map(|e| strip_ansi(&e));
                 return RcloneEvent::Stats(stats);
             }
             if j.level.is_some() || j.msg.is_some() {
@@ -182,7 +183,10 @@ mod tests {
             .collect();
         assert_eq!(
             skipped,
-            vec![("copy", Some("up.md".into())), ("copy", Some("new.md".into()))]
+            vec![
+                ("copy", Some("up.md".into())),
+                ("copy", Some("new.md".into()))
+            ]
         );
     }
 
@@ -192,15 +196,29 @@ mod tests {
         assert!(ev.iter().any(|e| matches!(e,
             RcloneEvent::Log { level: Level::Error, msg, .. } if msg.starts_with("too many deletes"))));
         let ev: Vec<_> = fixture("safety.log").lines().map(parse).collect();
-        assert!(ev.iter().any(|e| matches!(e, RcloneEvent::Stats(s) if s.fatal_error && s.errors == 1)));
+        assert!(ev
+            .iter()
+            .any(|e| matches!(e, RcloneEvent::Stats(s) if s.fatal_error && s.errors == 1)));
         let ev: Vec<_> = fixture("cfgerr.log").lines().map(parse).collect();
-        assert!(ev.iter().any(|e| matches!(e, RcloneEvent::Log { level: Level::Critical, .. })));
+        assert!(ev.iter().any(|e| matches!(
+            e,
+            RcloneEvent::Log {
+                level: Level::Critical,
+                ..
+            }
+        )));
     }
 
     #[test]
     fn malformed_and_non_json_lines_are_raw() {
-        assert_eq!(parse("2026/11/29 NOTICE: plain"), RcloneEvent::Raw("2026/11/29 NOTICE: plain".into()));
-        assert!(matches!(parse(r#"{"level":"info","msg":"trunc"#), RcloneEvent::Raw(_)));
+        assert_eq!(
+            parse("2026/11/29 NOTICE: plain"),
+            RcloneEvent::Raw("2026/11/29 NOTICE: plain".into())
+        );
+        assert!(matches!(
+            parse(r#"{"level":"info","msg":"trunc"#),
+            RcloneEvent::Raw(_)
+        ));
         assert!(matches!(parse(r#"{"unrelated":1}"#), RcloneEvent::Raw(_)));
         assert!(matches!(parse(""), RcloneEvent::Raw(_)));
         assert!(matches!(parse("\x1b[31mred\x1b[0m"), RcloneEvent::Raw(s) if s == "red"));

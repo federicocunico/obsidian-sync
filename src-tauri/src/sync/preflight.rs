@@ -11,12 +11,20 @@ use walkdir::WalkDir;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum HazardKind {
-    ForbiddenChars { chars: String },
+    ForbiddenChars {
+        chars: String,
+    },
     TrailingDotOrSpace,
-    ReservedName { name: String },
-    CaseCollision { with: String },
+    ReservedName {
+        name: String,
+    },
+    CaseCollision {
+        with: String,
+    },
     /// Windows only: a name containing rclone's full-width substitutes.
-    EncodedName { original: String },
+    EncodedName {
+        original: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,14 +127,21 @@ pub fn scan(vault: &Path, opts: &ScanOptions<'_>) -> Vec<Hazard> {
     let mut hazards = Vec::new();
     // dir (NFC lowercase) → first seen entry name, for case-collision detection.
     let mut seen: HashMap<(String, String), String> = HashMap::new();
-    let walker = WalkDir::new(vault).min_depth(1).into_iter().filter_entry(|e| {
-        let rel = rel_path(vault, e.path());
-        !(opts.excluded)(&rel)
-    });
+    let walker = WalkDir::new(vault)
+        .min_depth(1)
+        .into_iter()
+        .filter_entry(|e| {
+            let rel = rel_path(vault, e.path());
+            !(opts.excluded)(&rel)
+        });
     for entry in walker.flatten() {
         let rel = rel_path(vault, entry.path());
         let name = entry.file_name().to_string_lossy().to_string();
-        let found: Vec<char> = FORBIDDEN.iter().copied().filter(|c| name.contains(*c)).collect();
+        let found: Vec<char> = FORBIDDEN
+            .iter()
+            .copied()
+            .filter(|c| name.contains(*c))
+            .collect();
         if !found.is_empty() {
             hazards.push(Hazard {
                 path: rel.clone(),
@@ -143,7 +158,12 @@ pub fn scan(vault: &Path, opts: &ScanOptions<'_>) -> Vec<Hazard> {
                 hint: "Windows does not allow names ending in a dot or space".into(),
             });
         }
-        let stem = name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+        let stem = name
+            .split('.')
+            .next()
+            .unwrap_or("")
+            .trim_end()
+            .to_ascii_uppercase();
         if RESERVED.contains(&stem.as_str()) {
             hazards.push(Hazard {
                 path: rel.clone(),
@@ -160,13 +180,23 @@ pub fn scan(vault: &Path, opts: &ScanOptions<'_>) -> Vec<Hazard> {
                 });
             }
         }
-        let parent = rel.rsplit_once('/').map(|(p, _)| p.to_string()).unwrap_or_default();
-        let key = (parent.nfc().collect::<String>().to_lowercase(), name.nfc().collect::<String>().to_lowercase());
+        let parent = rel
+            .rsplit_once('/')
+            .map(|(p, _)| p.to_string())
+            .unwrap_or_default();
+        let key = (
+            parent.nfc().collect::<String>().to_lowercase(),
+            name.nfc().collect::<String>().to_lowercase(),
+        );
         match seen.get(&key) {
             Some(other) if other != &rel => hazards.push(Hazard {
                 path: rel.clone(),
-                kind: HazardKind::CaseCollision { with: other.clone() },
-                hint: "Paths differing only by letter case break on Windows and default macOS volumes".into(),
+                kind: HazardKind::CaseCollision {
+                    with: other.clone(),
+                },
+                hint:
+                    "Paths differing only by letter case break on Windows and default macOS volumes"
+                        .into(),
             }),
             Some(_) => {}
             None => {
@@ -180,7 +210,9 @@ pub fn scan(vault: &Path, opts: &ScanOptions<'_>) -> Vec<Hazard> {
         .filter_map(|h| match &h.kind {
             HazardKind::CaseCollision { with } => Some(Hazard {
                 path: with.clone(),
-                kind: HazardKind::CaseCollision { with: h.path.clone() },
+                kind: HazardKind::CaseCollision {
+                    with: h.path.clone(),
+                },
                 hint: h.hint.clone(),
             }),
             _ => None,
@@ -191,7 +223,11 @@ pub fn scan(vault: &Path, opts: &ScanOptions<'_>) -> Vec<Hazard> {
 }
 
 /// Files matching bisync's conflict naming (`name.conflictN.ext`) modified at or after `since`.
-pub fn new_conflict_files(vault: &Path, since: SystemTime, excluded: &dyn Fn(&str) -> bool) -> Vec<String> {
+pub fn new_conflict_files(
+    vault: &Path,
+    since: SystemTime,
+    excluded: &dyn Fn(&str) -> bool,
+) -> Vec<String> {
     let re = regex::Regex::new(r"\.conflict\d+(\.[^./]+)?$").unwrap();
     WalkDir::new(vault)
         .min_depth(1)
@@ -200,7 +236,12 @@ pub fn new_conflict_files(vault: &Path, since: SystemTime, excluded: &dyn Fn(&st
         .flatten()
         .filter(|e| e.file_type().is_file())
         .filter(|e| re.is_match(&e.file_name().to_string_lossy()))
-        .filter(|e| e.metadata().ok().and_then(|m| m.modified().ok()).is_some_and(|m| m >= since))
+        .filter(|e| {
+            e.metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .is_some_and(|m| m >= since)
+        })
         .map(|e| rel_path(vault, e.path()))
         .collect()
 }
@@ -238,12 +279,21 @@ mod tests {
     use std::fs;
 
     fn defaults() -> Vec<String> {
-        crate::config::filters::DEFAULT_EXCLUDES.iter().map(|s| s.to_string()).collect()
+        crate::config::filters::DEFAULT_EXCLUDES
+            .iter()
+            .map(|s| s.to_string())
+            .collect()
     }
 
     fn scan_dir(dir: &Path, windows: bool) -> Vec<Hazard> {
         let m = filter_matcher(&defaults());
-        scan(dir, &ScanOptions { excluded: &m, windows })
+        scan(
+            dir,
+            &ScanOptions {
+                excluded: &m,
+                windows,
+            },
+        )
     }
 
     fn touch(dir: &Path, rel: &str) {
@@ -263,19 +313,54 @@ mod tests {
         touch(d.path(), "CON.md");
         touch(d.path(), "sub/lpt1");
         touch(d.path(), "fine.md");
-        let before: Vec<_> = WalkDir::new(d.path()).into_iter().flatten().map(|e| e.path().to_path_buf()).collect();
+        let before: Vec<_> = WalkDir::new(d.path())
+            .into_iter()
+            .flatten()
+            .map(|e| e.path().to_path_buf())
+            .collect();
         let h = scan_dir(d.path(), false);
-        let find = |p: &str| h.iter().filter(|x| x.path == p).map(|x| x.kind.clone()).collect::<Vec<_>>();
-        assert_eq!(find("Meeting 10:30.md"), vec![HazardKind::ForbiddenChars { chars: ":".into() }]);
-        assert!(h.iter().any(|x| x.path == "Meeting 10:30.md" && x.hint.contains("substituted name")));
-        assert_eq!(find("What?.md"), vec![HazardKind::ForbiddenChars { chars: "?".into() }]);
-        assert_eq!(find("dir/ends with dot."), vec![HazardKind::TrailingDotOrSpace]);
-        assert_eq!(find("dir/ends with space "), vec![HazardKind::TrailingDotOrSpace]);
-        assert_eq!(find("CON.md"), vec![HazardKind::ReservedName { name: "CON".into() }]);
-        assert_eq!(find("sub/lpt1"), vec![HazardKind::ReservedName { name: "LPT1".into() }]);
+        let find = |p: &str| {
+            h.iter()
+                .filter(|x| x.path == p)
+                .map(|x| x.kind.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            find("Meeting 10:30.md"),
+            vec![HazardKind::ForbiddenChars { chars: ":".into() }]
+        );
+        assert!(h
+            .iter()
+            .any(|x| x.path == "Meeting 10:30.md" && x.hint.contains("substituted name")));
+        assert_eq!(
+            find("What?.md"),
+            vec![HazardKind::ForbiddenChars { chars: "?".into() }]
+        );
+        assert_eq!(
+            find("dir/ends with dot."),
+            vec![HazardKind::TrailingDotOrSpace]
+        );
+        assert_eq!(
+            find("dir/ends with space "),
+            vec![HazardKind::TrailingDotOrSpace]
+        );
+        assert_eq!(
+            find("CON.md"),
+            vec![HazardKind::ReservedName { name: "CON".into() }]
+        );
+        assert_eq!(
+            find("sub/lpt1"),
+            vec![HazardKind::ReservedName {
+                name: "LPT1".into()
+            }]
+        );
         assert!(find("fine.md").is_empty());
         // Nothing renamed.
-        let after: Vec<_> = WalkDir::new(d.path()).into_iter().flatten().map(|e| e.path().to_path_buf()).collect();
+        let after: Vec<_> = WalkDir::new(d.path())
+            .into_iter()
+            .flatten()
+            .map(|e| e.path().to_path_buf())
+            .collect();
         assert_eq!(before, after);
     }
 
@@ -293,8 +378,15 @@ mod tests {
         touch(d.path(), "Notes/Caf\u{e9}.md");
         touch(d.path(), "Notes/CAFE\u{301}.md");
         let h = scan_dir(d.path(), false);
-        let coll: Vec<_> = h.iter().filter(|x| matches!(x.kind, HazardKind::CaseCollision { .. })).map(|x| x.path.as_str()).collect();
-        assert!(coll.contains(&"Notes/Idea.md") && coll.contains(&"Notes/idea.md"), "{coll:?}");
+        let coll: Vec<_> = h
+            .iter()
+            .filter(|x| matches!(x.kind, HazardKind::CaseCollision { .. }))
+            .map(|x| x.path.as_str())
+            .collect();
+        assert!(
+            coll.contains(&"Notes/Idea.md") && coll.contains(&"Notes/idea.md"),
+            "{coll:?}"
+        );
         assert_eq!(coll.len(), 4, "{coll:?}");
     }
 
@@ -305,7 +397,9 @@ mod tests {
         let h = scan_dir(d.path(), true);
         assert_eq!(
             h[0].kind,
-            HazardKind::EncodedName { original: "Meeting 10:30.md".into() }
+            HazardKind::EncodedName {
+                original: "Meeting 10:30.md".into()
+            }
         );
         assert_eq!(decode_fullwidth("a＊b？"), Some("a*b?".into()));
         assert_eq!(decode_fullwidth("trailing．"), Some("trailing.".into()));

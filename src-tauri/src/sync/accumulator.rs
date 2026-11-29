@@ -120,7 +120,8 @@ impl Accumulator {
             self.success_marker = true;
         }
         // Phases.
-        if msg.starts_with("Building Path1 and Path2 listings") || msg.starts_with("Synching Path1") {
+        if msg.starts_with("Building Path1 and Path2 listings") || msg.starts_with("Synching Path1")
+        {
             self.phase = Phase::Listing;
         } else if msg.starts_with("Applying changes")
             || msg.starts_with("Copying Path2 files to Path1")
@@ -128,26 +129,34 @@ impl Accumulator {
             || msg.contains("Do queued copies to")
         {
             self.phase = Phase::Transferring;
-        } else if msg.starts_with("Updating listings") || msg.starts_with("Resync updating listings") {
+        } else if msg.starts_with("Updating listings")
+            || msg.starts_with("Resync updating listings")
+        {
             self.phase = Phase::Finalizing;
         }
 
         if let Some((action, target)) = bisync_item(msg) {
             if action.starts_with("New or changed in both paths") {
-                if !self.conflicts.iter().any(|c| c.path == target) && self.conflicts.len() < MAX_NAMES {
+                if !self.conflicts.iter().any(|c| c.path == target)
+                    && self.conflicts.len() < MAX_NAMES
+                {
                     self.conflicts.push(Conflict {
                         path: target.to_string(),
                         copies: Vec::new(),
                     });
                 }
-            } else if action.starts_with("Renaming Path1 copy") || action.starts_with("Renaming Path2 copy") {
+            } else if action.starts_with("Renaming Path1 copy")
+                || action.starts_with("Renaming Path2 copy")
+            {
                 let copy = strip_side_prefix(target);
                 if let Some(c) = self.conflicts.last_mut() {
                     if !c.copies.contains(&copy) {
                         c.copies.push(copy);
                     }
                 }
-            } else if action.starts_with("Do queued copies to") || action.starts_with("Resync is copying files to") {
+            } else if action.starts_with("Do queued copies to")
+                || action.starts_with("Resync is copying files to")
+            {
                 self.direction = match target {
                     "Path2" => Some(Direction::Upload),
                     "Path1" => Some(Direction::Download),
@@ -184,6 +193,16 @@ impl Accumulator {
                 }
             }
         }
+    }
+
+    /// Conflicts that bisync actually resolved by renaming both copies. Directories created on
+    /// both sides are also logged as "New or changed in both paths" but have no copies.
+    pub fn real_conflicts(&self) -> Vec<Conflict> {
+        self.conflicts
+            .iter()
+            .filter(|c| !c.copies.is_empty())
+            .cloned()
+            .collect()
     }
 
     /// All lines rules should look at: errors, warnings, raw output and the stats' last error.

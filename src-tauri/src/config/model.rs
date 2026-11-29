@@ -259,12 +259,14 @@ mod tests {
     #[test]
     fn fingerprint_ignores_interval() {
         // The interval is not an input of the fingerprint at all; prove it via the config path.
-        let mut c = Config::default();
-        c.vault = Some(VaultBinding {
-            path: "/v".into(),
-            profile_id: "p".into(),
-            remote_target: RemoteTarget::default(),
-        });
+        let mut c = Config {
+            vault: Some(VaultBinding {
+                path: "/v".into(),
+                profile_id: "p".into(),
+                remote_target: RemoteTarget::default(),
+            }),
+            ..Config::default()
+        };
         let a = config_fingerprint(&c, "- x\n");
         c.sync.interval_min = 15;
         let b = config_fingerprint(&c, "- x\n");

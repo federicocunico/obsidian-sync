@@ -34,6 +34,7 @@ impl RunLog {
 
     /// A fresh log file name for a run of `kind` started now.
     pub fn new_log_file(&self, kind: &str, id: &str) -> (String, PathBuf) {
+        let _ = fs::create_dir_all(&self.dir);
         let ts = Utc::now().format("%Y%m%dT%H%M%S%.3fZ");
         let prefix = if kind == "validation" { "diag" } else { "run" };
         let name = format!("{prefix}-{ts}-{kind}-{}.log", &id[..id.len().min(8)]);
@@ -124,13 +125,20 @@ mod tests {
     fn keeps_last_50_when_all_old() {
         let now = Utc::now();
         let runs: Vec<_> = (0..60)
-            .map(|i| run(i, now - ChronoDuration::days(30) - ChronoDuration::minutes(i as i64)))
+            .map(|i| {
+                run(
+                    i,
+                    now - ChronoDuration::days(30) - ChronoDuration::minutes(i as i64),
+                )
+            })
             .collect();
         let (keep, drop) = retain(runs, now);
         assert_eq!(keep.len(), 50);
         assert_eq!(drop.len(), 10);
         // The dropped ones are the oldest.
-        assert!(drop.iter().all(|r| r.id.trim_start_matches("id").parse::<usize>().unwrap() >= 50));
+        assert!(drop
+            .iter()
+            .all(|r| r.id.trim_start_matches("id").parse::<usize>().unwrap() >= 50));
     }
 
     #[test]
@@ -150,11 +158,20 @@ mod tests {
     fn boundary_at_14_days() {
         let now = Utc::now();
         let mut runs: Vec<_> = (0..50).map(|i| run(i, now)).collect();
-        runs.push(run(100, now - ChronoDuration::days(14) + ChronoDuration::seconds(5)));
-        runs.push(run(101, now - ChronoDuration::days(14) - ChronoDuration::seconds(5)));
+        runs.push(run(
+            100,
+            now - ChronoDuration::days(14) + ChronoDuration::seconds(5),
+        ));
+        runs.push(run(
+            101,
+            now - ChronoDuration::days(14) - ChronoDuration::seconds(5),
+        ));
         let (keep, drop) = retain(runs, now);
         assert!(keep.iter().any(|r| r.id == "id100"));
-        assert_eq!(drop.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), vec!["id101"]);
+        assert_eq!(
+            drop.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            vec!["id101"]
+        );
     }
 
     #[test]

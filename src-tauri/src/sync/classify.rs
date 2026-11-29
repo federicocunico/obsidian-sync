@@ -176,10 +176,13 @@ pub fn classify(term: Termination, acc: &Accumulator, scan: &PostScan) -> Classi
             return c;
         }
         // 9. Non-zero exit with no rule match.
-        return mk(Outcome::EngineError, Some(errors::unrecognised(&excerpt(acc))));
+        return mk(
+            Outcome::EngineError,
+            Some(errors::unrecognised(&excerpt(acc))),
+        );
     }
     // 10. Conflicts.
-    if !acc.conflicts.is_empty() || !scan.new_conflict_files.is_empty() {
+    if !acc.real_conflicts().is_empty() || !scan.new_conflict_files.is_empty() {
         return mk(Outcome::SuccessWithConflicts, None);
     }
     // 11.
@@ -246,8 +249,14 @@ mod tests {
 
     #[test]
     fn success_and_conflicts() {
-        assert_eq!(c("clean.log", Termination::Exited(0)).outcome, Outcome::Success);
-        assert_eq!(c("resync.log", Termination::Exited(0)).outcome, Outcome::Success);
+        assert_eq!(
+            c("clean.log", Termination::Exited(0)).outcome,
+            Outcome::Success
+        );
+        assert_eq!(
+            c("resync.log", Termination::Exited(0)).outcome,
+            Outcome::Success
+        );
         assert_eq!(
             c("conflict.log", Termination::Exited(0)).outcome,
             Outcome::SuccessWithConflicts
@@ -277,17 +286,38 @@ mod tests {
         let e = c("safety.log", Termination::Exited(7));
         assert_eq!(e.outcome, Outcome::SafetyStop);
         assert_eq!(e.blocked.unwrap().side, "local");
-        assert_eq!(c("needsresync.log", Termination::Exited(7)).outcome, Outcome::NeedsResync);
-        assert_eq!(c("filt.log", Termination::Exited(7)).outcome, Outcome::NeedsResync);
-        assert_eq!(c("drvauth.log", Termination::Exited(1)).outcome, Outcome::AuthError);
+        assert_eq!(
+            c("needsresync.log", Termination::Exited(7)).outcome,
+            Outcome::NeedsResync
+        );
+        assert_eq!(
+            c("filt.log", Termination::Exited(7)).outcome,
+            Outcome::NeedsResync
+        );
+        assert_eq!(
+            c("drvauth.log", Termination::Exited(1)).outcome,
+            Outcome::AuthError
+        );
         assert_eq!(
             c("synthetic-user-quota.log", Termination::Exited(1)).outcome,
             Outcome::QuotaExceeded
         );
-        assert_eq!(c("off.log", Termination::Exited(1)).outcome, Outcome::TransientError);
-        assert_eq!(c("cfgerr.log", Termination::Exited(1)).outcome, Outcome::ConfigError);
-        assert_eq!(c("clean.log", Termination::Cancelled).outcome, Outcome::Cancelled);
-        assert_eq!(c("clean.log", Termination::Stalled).outcome, Outcome::TransientError);
+        assert_eq!(
+            c("off.log", Termination::Exited(1)).outcome,
+            Outcome::TransientError
+        );
+        assert_eq!(
+            c("cfgerr.log", Termination::Exited(1)).outcome,
+            Outcome::ConfigError
+        );
+        assert_eq!(
+            c("clean.log", Termination::Cancelled).outcome,
+            Outcome::Cancelled
+        );
+        assert_eq!(
+            c("clean.log", Termination::Stalled).outcome,
+            Outcome::TransientError
+        );
         let eng = c("clean.log", Termination::Exited(2));
         assert_eq!(eng.outcome, Outcome::EngineError);
         assert_eq!(eng.cause.unwrap().cause, "Unrecognised error");

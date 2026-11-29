@@ -110,7 +110,10 @@ pub static RULES: LazyLock<Vec<ErrorRule>> = LazyLock::new(|| {
             r"(?i)invalid_grant|unauthorized_client|invalid_client|Error 401|expired_access_token|invalid_access_token|token (has been )?(expired|revoked)|couldn't fetch token|empty token found",
             AuthError,
             "The account is no longer authorized",
-            &["Log in again", "Check the account still exists and has access to the folder"],
+            &[
+                "Log in again",
+                "Check the account still exists and has access to the folder",
+            ],
         ),
         rule(
             "config_missing_section",
@@ -137,11 +140,21 @@ pub static RULES: LazyLock<Vec<ErrorRule>> = LazyLock::new(|| {
             &["Reconnect the drive or pick the vault folder again in Settings"],
         ),
         rule(
+            "stale_lock",
+            r"prior lock file found",
+            TransientError,
+            "A previous sync was interrupted and its lock has not expired yet",
+            &["Wait about 2 minutes; the next sync recovers automatically"],
+        ),
+        rule(
             "rate_limit",
             r"(?i)rateLimitExceeded|userRateLimitExceeded|too_many_requests|too many requests|Error 429",
             TransientError,
             "The provider rate limit was reached",
-            &["Wait a few minutes; the sync retries automatically", "Use your own OAuth client ID (advanced setting)"],
+            &[
+                "Wait a few minutes; the sync retries automatically",
+                "Use your own OAuth client ID (advanced setting)",
+            ],
         ),
         rule(
             "network",
@@ -251,10 +264,19 @@ mod tests {
             sa.cause,
             "This Service Account has no storage quota and cannot save files in My Drive"
         );
-        assert_eq!(sa.fixes, vec!["Use a Shared Drive", "Use Google Drive user login instead"]);
+        assert_eq!(
+            sa.fixes,
+            vec!["Use a Shared Drive", "Use Google Drive user login instead"]
+        );
         let q = m("synthetic-user-quota.log");
-        assert_eq!((q.rule_id.as_str(), q.cause.as_str()), ("quota", "Storage quota exceeded"));
-        assert_eq!(m("synthetic-dropbox-space.log").outcome, Outcome::QuotaExceeded);
+        assert_eq!(
+            (q.rule_id.as_str(), q.cause.as_str()),
+            ("quota", "Storage quota exceeded")
+        );
+        assert_eq!(
+            m("synthetic-dropbox-space.log").outcome,
+            Outcome::QuotaExceeded
+        );
         assert_eq!(m("synthetic-drive-401.log").outcome, Outcome::AuthError);
         assert_eq!(m("synthetic-sa-badkey.log").rule_id, "auth_sa_key");
         assert_eq!(m("synthetic-rate-limit.log").rule_id, "rate_limit");

@@ -1,0 +1,319 @@
+//! The real [`Executor`]: turns coordinator jobs into rclone runs, classifies them and records
+//! them (design D5, D7).
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use super::accumulator::{Accumulator, Phase};
+use super::classify::{
+    classify, Classification, Outcome, PostScan, Preview, RunSummary, Termination,
+};
+use super::coordinator::{ExecCtx, Executor, Job, JobResult, Progress, Rejection};
+use super::preflight::{self, Hazard, ScanOptions};
+use super::runs::RunLog;
+use crate::accounts::validate::{self, StepResult, ValidateContext};
+use crate::rclone::args::{self, BisyncOpts, BisyncPaths};
+use crate::rclone::errors::MatchedCause;
+use crate::rclone::events::RcloneEvent;
+use crate::rclone::runner::{Engine, RunSpec, STALL_TIMEOUT};
+
+/// Everything a bisync run needs, resolved from the current configuration.
+#[derive(Debug, Clone)]
+pub struct SyncContext {
+    pub vault: PathBuf,
+    /// e.g. `p_<id>:Obsidian/Vault`
+    pub remote: String,
+    pub filters_file: PathBuf,
+    pub workdir: PathBuf,
+    pub cache_dir: PathBuf,
+    /// Default + user exclusion patterns (for the hazard scan and file counts).
+    pub excludes: Vec<String>,
+    pub windows: bool,
+}
+
+pub trait ContextProvider: Send + Sync + 'static {
+    fn sync_context(&self) -> Result<SyncContext, Rejection>;
+    fn validate_context(
+        &self,
+        args: &super::coordinator::ValidateArgs,
+    ) -> Result<ValidateContext, String>;
+}
+
+pub struct EngineExecutor<E: Engine, P: ContextProvider> {
+    pub engine: Arc<E>,
+    pub provider: Arc<P>,
+    pub runlog: Arc<RunLog>,
+    pub on_step: Arc<dyn Fn(StepResult) + Send + Sync>,
+}
+
+fn now_rfc3339(t: SystemTime) -> String {
+    chrono::DateTime::<chrono::Utc>::from(t).to_rfc3339()
+}
+
+impl<E: Engine, P: ContextProvider> Executor for EngineExecutor<E, P> {
+    async fn execute(&self, job: Job, ctx: ExecCtx) -> JobResult {
+        match &job {
+            Job::Validate(a) => match self.provider.validate_context(a) {
+                Ok(vctx) => JobResult::Validation(
+                    validate::run(
+                        &*self.engine,
+                        &self.runlog,
+                        vctx,
+                        a.create_missing,
+                        self.on_step.clone(),
+                        ctx.cancel,
+                    )
+                    .await,
+                ),
+                Err(e) => {
+                    log::warn!("validation not possible: {e}");
+                    JobResult::Rejected(Rejection::NotConfigured)
+                }
+            },
+            Job::Sync(_) | Job::Resync | Job::ForceDeletions | Job::Preview { .. } => {
+                let sctx = match self.provider.sync_context() {
+                    Ok(c) => c,
+                    Err(r) => return JobResult::Rejected(r),
+                };
+                let opts = match job {
+                    Job::Resync => BisyncOpts {
+                        resync: true,
+                        ..Default::default()
+                    },
+                    Job::ForceDeletions => BisyncOpts {
+                        force: true,
+                        ..Default::default()
+                    },
+                    Job::Preview { resync } => BisyncOpts {
+                        resync,
+                        dry_run: true,
+                        force: false,
+                    },
+                    _ => BisyncOpts::default(),
+                };
+                let (summary, preview) = self.bisync(&job, &sctx, opts, ctx).await;
+                match preview {
+                    Some(p) => JobResult::Preview(summary, p),
+                    None => JobResult::Run(summary),
+                }
+            }
+        }
+    }
+}
+
+impl<E: Engine, P: ContextProvider> EngineExecutor<E, P> {
+    async fn bisync(
+        &self,
+        job: &Job,
+        sctx: &SyncContext,
+        opts: BisyncOpts,
+        ctx: ExecCtx,
+    ) -> (RunSummary, Option<Preview>) {
+        let id = uuid::Uuid::new_v4().to_string();
+        let kind = job.label();
+        let (log_file, log_path) = self.runlog.new_log_file(kind, &id);
+        let started_at = SystemTime::now();
+        let excluded = preflight::filter_matcher(&sctx.excludes);
+
+        // The local vault must exist: a missing vault (unmounted drive) is a ConfigError, and
+        // running bisync against it would look like a mass deletion.
+        if !sctx.vault.is_dir() {
+            let cause = crate::rclone::errors::match_lines(["local vault folder is missing"]);
+            let summary = self.summary(
+                id,
+                kind,
+                started_at,
+                0,
+                Classification {
+                    outcome: Outcome::ConfigError,
+                    cause,
+                    warnings: vec![],
+                    blocked: None,
+                },
+                &Accumulator::default(),
+                vec![],
+                log_file.clone(),
+            );
+            let _ = std::fs::write(
+                &log_path,
+                format!("Vault folder not found: {}\n", sctx.vault.display()),
+            );
+            let _ = self.runlog.append(summary.clone());
+            return (summary, None);
+        }
+
+        let hazards: Vec<Hazard> = {
+            let vault = sctx.vault.clone();
+            let windows = sctx.windows;
+            let excludes = sctx.excludes.clone();
+            tokio::task::spawn_blocking(move || {
+                let m = preflight::filter_matcher(&excludes);
+                preflight::scan(
+                    &vault,
+                    &ScanOptions {
+                        excluded: &m,
+                        windows,
+                    },
+                )
+            })
+            .await
+            .unwrap_or_default()
+        };
+        if !hazards.is_empty() {
+            let mut text = String::from("Cross-OS filename hazards (reported, not renamed):\n");
+            for h in &hazards {
+                text.push_str(&format!("  {} — {}\n", h.path, h.hint));
+            }
+            let _ = std::fs::write(&log_path, text);
+        }
+
+        let argv = args::bisync(
+            &sctx.vault.to_string_lossy(),
+            &sctx.remote,
+            &BisyncPaths {
+                workdir: &sctx.workdir,
+                cache_dir: &sctx.cache_dir,
+                filters_file: &sctx.filters_file,
+            },
+            opts,
+        );
+        let progress = ctx.progress.clone();
+        let label = kind.to_string();
+        let sink = Arc::new(move |ev: &RcloneEvent, acc: &Accumulator| {
+            if matches!(ev, RcloneEvent::Stats(_)) || acc.phase != Phase::Starting {
+                let s = &acc.stats;
+                progress(Progress {
+                    job: label.clone(),
+                    phase: acc.phase,
+                    bytes: s.bytes,
+                    total_bytes: s.total_bytes,
+                    transfers: s.transfers,
+                    total_transfers: s.total_transfers,
+                    current_file: s.transferring.first().map(|t| t.name.clone()),
+                });
+            }
+        });
+        let out = self
+            .engine
+            .run(RunSpec {
+                log_path: Some(log_path.clone()),
+                on_event: Some(sink),
+                cancel: Some(ctx.cancel),
+                stall_timeout: Some(STALL_TIMEOUT),
+                ..RunSpec::new(argv)
+            })
+            .await;
+
+        let term = out.term();
+        let duration_ms = out.duration().as_millis() as u64;
+        let scan = if term == Termination::Exited(0) && !opts.dry_run {
+            let since = out.started_at.unwrap_or(started_at);
+            PostScan {
+                new_conflict_files: preflight::new_conflict_files(&sctx.vault, since, &excluded),
+            }
+        } else {
+            PostScan::default()
+        };
+        let mut c = classify(term, &out.acc, &scan);
+        if term == Termination::Cancelled {
+            let _ = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&log_path)
+                .and_then(|mut f| {
+                    std::io::Write::write_all(
+                        &mut f,
+                        b"-- interrupted: run was terminated before it finished\n",
+                    )
+                });
+        }
+        // Conflicts found only by the post-run scan still get listed.
+        let mut acc = out.acc;
+        for f in &scan.new_conflict_files {
+            if !acc
+                .conflicts
+                .iter()
+                .any(|cf| cf.copies.iter().any(|x| f.ends_with(x.as_str())))
+            {
+                acc.conflicts.push(super::accumulator::Conflict {
+                    path: f.clone(),
+                    copies: vec![f.clone()],
+                });
+            }
+        }
+        if c.outcome == Outcome::EngineError && c.cause.is_none() {
+            c.cause = Some(crate::rclone::errors::unrecognised(""));
+        }
+        let preview = opts.dry_run.then(|| {
+            let (local_files, _) = preflight::count_files(&sctx.vault, &excluded);
+            let overwritten = acc
+                .downloads
+                .names
+                .iter()
+                .filter(|n| sctx.vault.join(n).exists())
+                .count() as u64;
+            let unchanged = local_files.saturating_sub(acc.uploads.copies + overwritten);
+            Preview {
+                uploads: acc.uploads.clone(),
+                downloads: acc.downloads.clone(),
+                unchanged,
+                local_files,
+                both_sides_non_empty: local_files > 0
+                    && (acc.downloads.copies > 0 || unchanged > 0 || overwritten > 0),
+            }
+        });
+        let mut summary = self.summary(
+            id,
+            kind,
+            started_at,
+            duration_ms,
+            c,
+            &acc,
+            hazards,
+            log_file,
+        );
+        summary.preview = preview.clone();
+        let _ = self.runlog.append(summary.clone());
+        (summary, preview)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn summary(
+        &self,
+        id: String,
+        kind: &str,
+        started: SystemTime,
+        duration_ms: u64,
+        c: Classification,
+        acc: &Accumulator,
+        hazards: Vec<Hazard>,
+        log_file: String,
+    ) -> RunSummary {
+        let _ = UNIX_EPOCH;
+        RunSummary {
+            id,
+            kind: kind.into(),
+            started_at: now_rfc3339(started),
+            duration_ms,
+            outcome: c.outcome,
+            cause: c.cause,
+            warnings: c.warnings,
+            blocked: c.blocked,
+            uploads: acc.uploads.copies,
+            downloads: acc.downloads.copies,
+            bytes: acc.stats.bytes,
+            conflicts: acc.real_conflicts(),
+            hazards,
+            preview: None,
+            log_file,
+        }
+    }
+}
+
+/// Map a summary's cause for display, falling back to the outcome label.
+pub fn display_cause(s: &RunSummary) -> String {
+    s.cause
+        .as_ref()
+        .map(|c: &MatchedCause| c.cause.clone())
+        .unwrap_or_else(|| s.outcome.label().to_string())
+}

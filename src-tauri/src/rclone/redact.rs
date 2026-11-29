@@ -26,8 +26,10 @@ static FLAG_SECRET: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)(--[a-z-]*(?:client-secret|token|password)\s+)(\S+)"#).unwrap()
 });
 static PEM: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"-----BEGIN [A-Z ]*PRIVATE KEY-----(?s:.*?)(?:-----END [A-Z ]*PRIVATE KEY-----|$)"#)
-        .unwrap()
+    Regex::new(
+        r#"-----BEGIN [A-Z ]*PRIVATE KEY-----(?s:.*?)(?:-----END [A-Z ]*PRIVATE KEY-----|$)"#,
+    )
+    .unwrap()
 });
 static BEARER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(?i)(\bBearer\s+)[A-Za-z0-9._~+/=-]+"#).unwrap());
@@ -91,7 +93,10 @@ mod tests {
         let l = r#"{"type":"service_account","private_key_id":"0123456789abcdef0123456789abcdef01234567","private_key":"-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----\n","client_email":"sa@p.iam.gserviceaccount.com"}"#;
         let r = line(l);
         assert_clean(&r);
-        assert!(r.contains("sa@p.iam.gserviceaccount.com"), "client_email is not secret");
+        assert!(
+            r.contains("sa@p.iam.gserviceaccount.com"),
+            "client_email is not secret"
+        );
         let pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END RSA PRIVATE KEY-----";
         assert_clean(&line(pem));
     }
@@ -114,6 +119,9 @@ mod tests {
     fn harmless_lines_untouched() {
         let l = r#"{"level":"info","msg":"Bisync successful","source":"bisync/bisync.go:123"}"#;
         assert_eq!(line(l), l);
-        assert_eq!(line("Copied (new) to: notes/a.md"), "Copied (new) to: notes/a.md");
+        assert_eq!(
+            line("Copied (new) to: notes/a.md"),
+            "Copied (new) to: notes/a.md"
+        );
     }
 }

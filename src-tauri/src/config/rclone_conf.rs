@@ -87,11 +87,8 @@ pub fn render(existing: &str, inputs: &[SectionInput<'_>]) -> String {
         let name = input.profile.section();
         let mut keys = managed_keys(input);
         let token = input.new_token.clone().or_else(|| {
-            old.get(&name).and_then(|s| {
-                s.iter()
-                    .find(|(k, _)| k == "token")
-                    .map(|(_, v)| v.clone())
-            })
+            old.get(&name)
+                .and_then(|s| s.iter().find(|(k, _)| k == "token").map(|(_, v)| v.clone()))
         });
         if input.profile.kind.is_oauth() {
             if let Some(t) = token {
@@ -163,7 +160,10 @@ mod tests {
                 new_token: None,
             }],
         );
-        assert!(second.contains(r#"token = {"access_token":"NEW"}"#), "{second}");
+        assert!(
+            second.contains(r#"token = {"access_token":"NEW"}"#),
+            "{second}"
+        );
         assert!(!second.contains("OLD"));
     }
 
@@ -194,7 +194,10 @@ mod tests {
         let get = |k: &str| s.iter().find(|(kk, _)| kk == k).map(|(_, v)| v.as_str());
         assert_eq!(get("type"), Some("drive"));
         assert_eq!(get("scope"), Some("drive"));
-        assert_eq!(get("service_account_file"), Some("/cfg/credentials/sa.json"));
+        assert_eq!(
+            get("service_account_file"),
+            Some("/cfg/credentials/sa.json")
+        );
         assert_eq!(get("root_folder_id"), Some("1AbCdEf"));
         assert_eq!(get("team_drive"), Some("0ASD"));
         assert_eq!(get("skip_gdocs"), Some("true"));
@@ -218,5 +221,79 @@ mod tests {
         assert!(out.contains("client_id = cid\n"));
         assert!(out.contains("client_secret = csecret\n"));
         assert!(out.contains("token = {}\n"));
+    }
+
+    #[test]
+    fn rclone_parses_rendered_conf() {
+        let Some(bin) = crate::rclone::runner::test_binary() else {
+            return;
+        };
+        let d = tempfile::tempdir().unwrap();
+        let sa = Profile {
+            shared_drive_id: Some("0ASD".into()),
+            ..profile("sa", ProfileKind::DriveServiceAccount)
+        };
+        let dbx = profile("dbx", ProfileKind::DropboxOauth);
+        let t = RemoteTarget {
+            folder_id: Some("1AbCdEf".into()),
+            path: String::new(),
+        };
+        let path = d.path().join("rclone.conf");
+        write(
+            &path,
+            &[
+                SectionInput {
+                    profile: &sa,
+                    target: Some(&t),
+                    service_account_file: Some("/cfg/credentials/sa.json".into()),
+                    client: None,
+                    new_token: None,
+                },
+                SectionInput {
+                    profile: &dbx,
+                    target: None,
+                    service_account_file: None,
+                    client: None,
+                    new_token: Some(r#"{"access_token":"x","token_type":"bearer","expiry":"2030-01-01T00:00:00Z"}"#.into()),
+                },
+            ],
+        )
+        .unwrap();
+        let out = std::process::Command::new(bin)
+            .arg("--config")
+            .arg(&path)
+            .args(["config", "dump"])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(v["p_sa"]["type"], "drive");
+        assert_eq!(v["p_sa"]["root_folder_id"], "1AbCdEf");
+        assert_eq!(v["p_sa"]["team_drive"], "0ASD");
+        assert_eq!(v["p_dbx"]["type"], "dropbox");
+        assert!(v["p_dbx"]["token"]
+            .as_str()
+            .unwrap()
+            .contains("access_token"));
+        let show = std::process::Command::new(crate::rclone::runner::test_binary().unwrap())
+            .arg("--config")
+            .arg(&path)
+            .args(["config", "show"])
+            .output()
+            .unwrap();
+        assert!(show.status.success());
+        assert!(String::from_utf8_lossy(&show.stdout).contains("[p_sa]"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
     }
 }

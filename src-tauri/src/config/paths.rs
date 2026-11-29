@@ -142,7 +142,10 @@ mod tests {
             normalize_lexical(r"\\?\UNC\srv\share\a\..\Vault\", Style::Windows).unwrap(),
             r"\\srv\share\Vault"
         );
-        assert_eq!(normalize_lexical(r"D:/Notes/", Style::Windows).unwrap(), r"D:\Notes");
+        assert_eq!(
+            normalize_lexical(r"D:/Notes/", Style::Windows).unwrap(),
+            r"D:\Notes"
+        );
         assert_eq!(normalize_lexical(r"C:\", Style::Windows).unwrap(), r"C:\");
     }
 
@@ -173,8 +176,13 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let sub = d.path().join("My Vault");
         std::fs::create_dir(&sub).unwrap();
-        let with_dots = format!("{}{}..{}My Vault{}", sub.display(), std::path::MAIN_SEPARATOR,
-            std::path::MAIN_SEPARATOR, std::path::MAIN_SEPARATOR);
+        let with_dots = format!(
+            "{}{}..{}My Vault{}",
+            sub.display(),
+            std::path::MAIN_SEPARATOR,
+            std::path::MAIN_SEPARATOR,
+            std::path::MAIN_SEPARATOR
+        );
         let n = normalize(&with_dots).unwrap();
         assert_eq!(n, dunce::canonicalize(&sub).unwrap().to_string_lossy());
         assert!(!n.starts_with(r"\\?\"));

@@ -1,0 +1,4 @@
+2026/11/29 18:20:41 NOTICE: Make sure your Redirect URL is set to "http://127.0.0.1:53682/" in your custom config.
+2026/11/29 18:20:41 NOTICE: Please go to the following link: http://127.0.0.1:53682/auth?state=uEt1R3OPm8USSNeG1VgzjA
+2026/11/29 18:20:41 NOTICE: Log in and authorize rclone for access
+2026/11/29 18:20:41 NOTICE: Waiting for code...

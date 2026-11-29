@@ -112,7 +112,10 @@ pub enum Loaded<T> {
     Missing,
     Ok(T),
     /// The file could not be parsed. It was moved to `backup`.
-    Corrupt { backup: PathBuf, error: String },
+    Corrupt {
+        backup: PathBuf,
+        error: String,
+    },
 }
 
 /// Load JSON; a file that fails to parse is renamed to `<name>.corrupt-<ts>`.
@@ -150,10 +153,10 @@ pub fn load_config(paths: &AppPaths) -> io::Result<Loaded<Config>> {
                 .and_then(|v| v.as_u64())
                 .unwrap_or(0) as u32;
             if version > CONFIG_SCHEMA_VERSION {
-                return Ok(corrupt(
+                return corrupt(
                     &path,
                     format!("config schema {version} is newer than this app supports"),
-                )?);
+                );
             }
             let migrated = migrate_config(value, version);
             match serde_json::from_value::<Config>(migrated) {
@@ -166,7 +169,7 @@ pub fn load_config(paths: &AppPaths) -> io::Result<Loaded<Config>> {
                     }
                     Ok(Loaded::Ok(cfg))
                 }
-                Err(e) => Ok(corrupt(&path, e.to_string())?),
+                Err(e) => corrupt(&path, e.to_string()),
             }
         }
     }
@@ -265,7 +268,10 @@ mod tests {
     #[test]
     fn missing_config() {
         let d = tempfile::tempdir().unwrap();
-        assert!(matches!(load_config(&paths(d.path())).unwrap(), Loaded::Missing));
+        assert!(matches!(
+            load_config(&paths(d.path())).unwrap(),
+            Loaded::Missing
+        ));
     }
 
     #[test]
