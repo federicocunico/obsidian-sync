@@ -1,0 +1,26 @@
+schema: spec-driven
+context: |
+  Project: Obsidian GDrive Launcher (Desktop-only: Windows & macOS, NO mobile).
+  Tech stack: Tauri v2 (Rust backend + minimal TypeScript/HTML/CSS frontend).
+  Sync engine: `rclone` bundled as a Tauri externalBin (sidecar) using `rclone bisync`.
+  Remote providers (all via rclone remotes, multiple account profiles, one active per vault):
+  - Google Drive via Service Account JSON (works only with a Shared Drive or an SA that still has storage quota)
+    or via OAuth user login (uses the user's own Drive/Google One quota).
+  - Dropbox via OAuth user login.
+  Every account must pass a step-by-step write/quota validation before use; failures are logged per step with cause.
+  Auto-update: `tauri-plugin-updater` reading `latest.json` from GitHub Releases.
+  CI/CD: GitHub Actions building native installers (.msi/.exe for Windows, .dmg for macOS) on git tag push.
+  Key constraints:
+  - Must run cleanly in the System Tray (Windows & macOS).
+  - Never implement a custom Google Drive sync algorithm from scratch; delegate all sync/diff/retry to `rclone bisync`.
+  - Normalize paths and handle Windows forbidden filename characters (: * ? " < > |).
+  - Exclude volatile Obsidian files (.obsidian/workspace.json, .obsidian/workspace-mobile.json, .trash/, .DS_Store, Thumbs.db) by default.
+rules:
+  proposal:
+    - Keep scope strictly desktop (Windows 10/11 and macOS Apple Silicon/Intel).
+  specs:
+    - Write behavioral requirements using Given/When/Then scenarios.
+  design:
+    - Detail the Rust <-> rclone sidecar process lifecycle, stdout/stderr parsing, mutex locking, and error recovery (`--resync`).
+  tasks:
+    - Split tasks into small, testable vertical slices (scaffolding, sidecar, tray UI, Obsidian launch, updater, CI).

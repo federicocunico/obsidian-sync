@@ -1,0 +1,23 @@
+# OS
+.DS_Store
+Thumbs.db
+
+# Node / frontend
+node_modules/
+dist/
+
+# Rust / Tauri
+target/
+src-tauri/target/
+src-tauri/gen/
+
+# Bundled sync engine (provisioned by scripts/fetch-rclone.mjs)
+src-tauri/binaries/rclone-*
+
+# Local-only Claude Code settings
+.claude/settings.local.json
+
+# Secrets that must never be committed
+*.pem
+*.key
+service-account*.json
