@@ -318,6 +318,10 @@ async fn run_actor<E: Executor, C: Clock>(
     me.publish();
     loop {
         tokio::select! {
+            // Control messages (pause, Obsidian state, quit) are always handled before a timer
+            // tick that became ready at the same time, so a tick never starts a sync that a
+            // just-sent pause should have prevented.
+            biased;
             msg = rx.recv() => {
                 let Some(msg) = msg else { break };
                 me.on_msg(msg, &done_tx);
