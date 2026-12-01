@@ -2,7 +2,7 @@
 // tray-ui spec: settings window, recovery). Only that vault is paused or resynced.
 import { api, errText } from "../api";
 import { banner, button, clear, h } from "../dom";
-import { needsRecovery, outcomeLabel, parseExcludes, parseInterval, progressFraction, progressText, providerLine } from "../format";
+import { localDateTime, needsRecovery, outcomeLabel, parseExcludes, parseInterval, progressFraction, progressText, providerLine } from "../format";
 import type { View } from "../main";
 import { accountById, ctx, go, vaultById } from "../state";
 import { S } from "../strings";
@@ -172,6 +172,23 @@ export function vaultView(root: HTMLElement, params: URLSearchParams): View {
       h("p", { class: "muted small" }, `Removing only stops syncing — files stay on this computer and on ${provider}.`));
   }
 
+  /** Last run: time, transfers, conflicts and file warnings (oversized files included). */
+  function lastRun(v: Vault): HTMLElement | null {
+    const last = ctx.status.coord?.vaults.find((x) => x.id === v.id)?.last;
+    if (!last) return null;
+    return h("section", { class: "card" },
+      h("h2", {}, "Last sync"),
+      h("p", { class: "small" }, `${localDateTime(last.started_at)} · ${outcomeLabel[last.outcome]} · ↑ ${last.uploads} · ↓ ${last.downloads}`, " · ",
+        h("a", { href: `#/logs?file=${encodeURIComponent(last.log_file)}` }, "View the log")),
+      last.conflicts.length ? h("details", { open: true },
+        h("summary", {}, `Conflicts (${last.conflicts.length}) — both versions were kept`),
+        h("ul", { class: "small" }, last.conflicts.map((c) => h("li", {}, h("code", {}, c.path), c.copies.length ? ` → ${c.copies.join(", ")}` : "")))) : null,
+      last.hazards.length ? h("details", { open: last.hazards.some((x) => x.kind === "too_large") },
+        h("summary", {}, `File warnings (${last.hazards.length})`),
+        h("ul", { class: "small" }, last.hazards.map((x) => h("li", {}, h("code", {}, x.original ?? x.path), ` — ${x.hint}`)))) : null,
+      last.warnings.map((w) => banner("warn", `${w.cause}. ${w.fixes.join(" ")}`)));
+  }
+
   function render() {
     const v = vaultById(id);
     if (!v) {
@@ -193,7 +210,7 @@ export function vaultView(root: HTMLElement, params: URLSearchParams): View {
         h("p", { class: "muted small" }, pr ? progressText(pr) : "Syncing…")) : null,
       note ? banner("info", note) : null,
       error ? banner("error", error) : null,
-      h("div", { class: "two-col" }, recovery(v), settings(v)));
+      h("div", { class: "two-col" }, recovery(v), lastRun(v), settings(v)));
   }
 
   render();

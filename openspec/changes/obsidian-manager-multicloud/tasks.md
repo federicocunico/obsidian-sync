@@ -14,7 +14,8 @@
 
 - [x] 2.1 Implement config schema v2 (accounts, vaults, last used vault), per-vault state, workdir and filters paths, and the per-vault fingerprint (design D1). Verify unit tests for round-trip, vault path checks (refuse duplicates and nesting), and that the fingerprint changes per vault input
 - [x] 2.2 Implement the v0.1 import (design D8: config, rclone.conf sections, credentials, state, bisync workdir, filters with `.md5`). Verify the tests: a recorded v0.1 directory imports, the next bisync runs without resync, a corrupt old config imports nothing and starts the first-run flow, and the old files are unchanged
-- [ ] 2.3 Rename to "Obsidian Manager" (productName, new identifier, window titles, README) and add the unofficial notice to About, first run and README. Verify with a debug bundle that the new name and data directories are used and the notice is visible
+- [x] 2.3 Rename to "Obsidian Manager" (productName, new identifier, window titles, README) and add the unofficial notice to About, first run and README. Verify with a debug bundle that the new name and data directories are used and the notice is visible
+  - Nota: verificato con la build debug su Xvfb: nome "Obsidian Manager", dati in `io.github.federicocunico.obsidian-manager`, avviso "Unofficial" visibile nel benvenuto, nella sidebar e in Settings. L'intestazione del file filtri resta quella della v0.1, altrimenti i vault importati richiederebbero un resync.
 
 ## 3. Per-vault coordinator and sync engine
 
@@ -42,8 +43,8 @@
 
 ## 6. Launch, tray and notifications
 
-- [ ] 6.1 Launch with the last used vault, background sync of the others, relaunch showing the library while Obsidian runs, and "Open in Obsidian" for any vault. Verify the startup decision tests and an Xvfb end-to-end run with two local-remote vaults
-  - Nota: backend fatto (decisione di avvio per vault con test, sync in background degli altri, relaunch → libreria, `open_vault`); il run end-to-end su Xvfb va fatto dopo la nuova UI (7.x).
+- [x] 6.1 Launch with the last used vault, background sync of the others, relaunch showing the library while Obsidian runs, and "Open in Obsidian" for any vault. Verify the startup decision tests and an Xvfb end-to-end run with two local-remote vaults
+  - Nota: verificato su Xvfb con due vault su un remote locale (`OM_E2E_REMOTE_ROOT`): all'avvio la pre-launch sync tocca solo l'ultimo vault usato, poi l'altro va in background. Il caso "Obsidian già aperto → libreria" non è riproducibile qui (Obsidian non installato); la logica è in `on_second_instance`.
 - [ ] 6.2 Tray: overall status, a submenu per vault, "Sync all", "Open Obsidian Manager", "Logs", "Quit", and the most severe icon state. Verify the tray describe tests for mixed states, and the tray itself on macOS and Windows (requires manual verification on macOS/Windows)
   - Nota: implementato (sottomenu per vault, stato più grave, test `describe`); richiede verifica manuale su macOS/Windows.
 - [x] 6.3 Notifications per vault, naming the vault in their text. Verify the notification policy tests
@@ -52,14 +53,19 @@
 
 - [x] 7.1 Create the UI mockups with the Artifact "Design" type: welcome with unofficial notice, connect account (providers by tier), vault browser, library cards, vault settings, recovery, and the new app icon. Verify the user approves them before 7.2 starts
   - Nota: mockup approvati dall'utente (https://claude.ai/artifact/T7qJ2PUmgwsyH5EziMsxHn).
-- [ ] 7.2 Implement the library view and vault cards per the approved mockups. Verify the Vitest helper tests and an Xvfb screenshot matching the mockup
+- [x] 7.2 Implement the library view and vault cards per the approved mockups. Verify the Vitest helper tests and an Xvfb screenshot matching the mockup
+  - Nota: test Vitest per badge, testi di attenzione, breadcrumb, route; screenshot Xvfb confrontati con il mockup.
 - [ ] 7.3 Implement the connect-account flow (one-click Dropbox and OneDrive, advanced Google, experimental MEGA with warning). Verify on Xvfb against local remotes, plus manual real logins (requires manual verification on macOS/Windows)
-- [ ] 7.4 Implement the vault browser (breadcrumb, vault badges, Open, New vault, Create vault here, root change, drop zone with progress). Verify on Xvfb with a local remote containing vaults and plain folders
-- [ ] 7.5 Implement vault settings and per-vault recovery (interval, exclusions, local folder change with guided resync, remove). Verify on Xvfb that changing exclusions pauses only that vault and the resync flow resumes it
+  - Nota: welcome/connect implementati (Dropbox e OneDrive one-click, Google avanzato con Service Account, MEGA sperimentale con avviso) e verificati su Xvfb; i login reali richiedono verifica manuale su macOS/Windows.
+- [x] 7.4 Implement the vault browser (breadcrumb, vault badges, Open, New vault, Create vault here, root change, drop zone with progress). Verify on Xvfb with a local remote containing vaults and plain folders
+  - Nota: verificato su Xvfb (vault riconosciuti, "Vault · opened", Create vault here, Open con anteprima e download reale). Il drag & drop nativo non è pilotabile su Xvfb: la copia è coperta dai test di integrazione (`dropped_50mb_file…`) e va provata a mano su macOS/Windows.
+- [x] 7.5 Implement vault settings and per-vault recovery (interval, exclusions, local folder change with guided resync, remove). Verify on Xvfb that changing exclusions pauses only that vault and the resync flow resumes it
+  - Nota: verificato su Xvfb: safety stop → anteprima del ripristino → resync; modifica delle esclusioni → pausa `baseline_changed` solo di quel vault, l'altro resta attivo; il resync guidato la toglie.
 
 ## 8. Release
 
 - [ ] 8.1 Update the README (install, accounts by tier, the vault browser, the MEGA and Google caveats, the unofficial notice), bump to 0.2.0 in the three manifests, and update the CI and release workflows for the new asset names. Verify that CI is green and the update banner of v0.1.0 recognises the renamed installers in a unit test
+  - Nota: README, versione 0.2.0 e workflow (ID pubblici da repository variables) aggiornati; il test del banner riconosce `Obsidian.Manager_0.2.0_*`. I comandi della CI passano in locale su Linux; la CI macOS/Windows parte all'apertura della PR.
 - [ ] 8.2 End-to-end check on real machines: upgrade from v0.1.0 to v0.2.0 (import without resync), one-click Dropbox and OneDrive login, open two vaults, sync, quit (requires manual verification on macOS/Windows)
 
 ## Workflow follow-up

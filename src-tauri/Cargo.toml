@@ -1,6 +1,6 @@
 [package]
 name = "obsidian-manager"
-version = "0.1.0"
+version = "0.2.0"
 description = "Launcher that syncs an Obsidian vault with Google Drive or Dropbox via rclone bisync"
 authors = ["federicocunico"]
 license = "MIT"

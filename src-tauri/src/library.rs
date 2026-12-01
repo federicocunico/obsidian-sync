@@ -68,7 +68,10 @@ pub fn check_local_folder(
 ) -> Result<LocalCheck, String> {
     let path = paths::normalize(input)?;
     for v in cfg.vaults.iter().filter(|v| Some(v.id.as_str()) != except) {
-        if is_inside(&path, &v.local_path) || is_inside(&v.local_path, &path) {
+        // Normalize the stored path the same way (symlinks such as macOS /var → /private/var
+        // resolve once the folder exists).
+        let other = paths::normalize(&v.local_path).unwrap_or_else(|_| v.local_path.clone());
+        if is_inside(&path, &other) || is_inside(&other, &path) {
             return Err(format!(
                 "This folder overlaps the folder of the vault \"{}\". Vaults cannot be nested or share a folder.",
                 v.name

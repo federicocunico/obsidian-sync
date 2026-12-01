@@ -1,24 +1,37 @@
-# Obsidian GDrive Launcher
+# Obsidian Manager
 
-A small desktop launcher (Windows 10/11 x64, macOS Apple Silicon and Intel) that replaces your
-Obsidian shortcut. It:
+**Unofficial — not affiliated with Obsidian.** Obsidian Manager is an independent, open-source
+companion app for [Obsidian](https://obsidian.md). Obsidian is a trademark of Dynalist Inc.
 
-1. pulls the latest vault from Google Drive or Dropbox **before** Obsidian opens,
-2. opens Obsidian on the vault,
-3. keeps syncing every few minutes while Obsidian runs, and pushes the final changes when you
-   quit Obsidian.
+Obsidian Manager keeps your Obsidian vaults in **your own cloud** — Dropbox, OneDrive, Google
+Drive or MEGA — and opens them in Obsidian, synced. It runs on Windows 10/11 (x64) and macOS
+(Apple Silicon and Intel).
 
-All syncing is done by a bundled, pinned [rclone](https://rclone.org) using `rclone bisync`.
-Edits made on two machines are never overwritten silently: both versions are kept as
-`note.conflict1.md` / `note.conflict2.md`. A mass deletion (more than half the files) stops
-the sync and asks you what to do.
+- **Connect an account** with one click and your browser (Dropbox, OneDrive), or with the
+  advanced options (Google Drive, MEGA).
+- **Browse the vault folder** of each account (default `/Obsidian`): open an existing vault,
+  create a new one, or turn a folder into a vault.
+- **Open in Obsidian:** the vault is downloaded to a local folder (default
+  `Documents/Obsidian/<vault name>`), then Obsidian opens on it.
+- **Keep it synced:** before Obsidian opens, every few minutes while it runs, and once more when
+  you quit it. Each vault has its own interval and excluded files.
+- **Drop files onto a vault** (any size up to the provider's limit) to copy them in; they upload
+  with the next sync.
 
-The launcher lives in the system tray (Windows notification area, macOS menu bar). Its menu has
-the last sync status, **Sync now**, **Open Obsidian**, **Settings**, **Logs** and **Quit**.
+All syncing is done by a bundled, pinned [rclone](https://rclone.org) (`rclone bisync`). Edits
+made on two machines are never overwritten silently: both versions are kept as
+`note.conflict1.md` / `note.conflict2.md`. A mass deletion (more than half the files of a vault)
+stops that vault's sync and asks you what to do; your other vaults keep syncing.
+
+The app lives in the system tray (Windows notification area, macOS menu bar). Its menu shows the
+overall status, one submenu per vault (status, **Open in Obsidian**, **Sync now**), **Sync
+all**, **Open Obsidian Manager**, **Logs** and **Quit**.
 
 - [Install](#install)
+- [Upgrading from Obsidian GDrive Launcher 0.1](#upgrading-from-obsidian-gdrive-launcher-01)
 - [Using it](#using-it)
 - [Accounts](#accounts)
+- [Privacy](#privacy)
 - [Troubleshooting](#troubleshooting)
 - [Development](#development)
 - [Maintainers: releases](#maintainers-releases)
@@ -28,25 +41,23 @@ the last sync status, **Sync now**, **Open Obsidian**, **Settings**, **Logs** an
 Download the installer for your system from the
 [latest release](https://github.com/federicocunico/obsidian-sync/releases/latest):
 
-| System | File |
-|---|---|
-| Windows 10/11 (x64) | `…_x64-setup.exe` (NSIS) or `…_x64_en-US.msi` |
-| macOS Apple Silicon (M1 and later) | `…_aarch64.dmg` |
-| macOS Intel | `…_x64.dmg` |
+- **Windows 10/11 (x64):** `…_x64-setup.exe` (NSIS) or `…_x64_en-US.msi`
+- **macOS Apple Silicon (M1 and later):** `…_aarch64.dmg`
+- **macOS Intel:** `…_x64.dmg`
 
-The installers are **not code-signed** (v1), so the OS warns on first launch.
+The installers are **not code-signed**, so the system warns on first launch.
 
 ### macOS
 
-1. Open the `.dmg` and drag **Obsidian GDrive Launcher** to **Applications**.
+1. Open the `.dmg` and drag **Obsidian Manager** to **Applications**.
 2. If macOS says the app "is damaged" or "from an unidentified developer", run once in
    Terminal:
 
    ```bash
-   xattr -cr "/Applications/Obsidian GDrive Launcher.app"
+   xattr -cr "/Applications/Obsidian Manager.app"
    ```
 
-3. Open the app. It shows the setup wizard, then lives in the menu bar (no Dock icon).
+3. Open the app. It shows the welcome screen, then lives in the menu bar (no Dock icon).
 
 Repeat the `xattr` step after installing a new version.
 
@@ -54,48 +65,77 @@ Repeat the `xattr` step after installing a new version.
 
 1. Run the `.exe` (or `.msi`).
 2. If SmartScreen shows "Windows protected your PC", click **More info** → **Run anyway**.
-3. The launcher starts the setup wizard and then lives in the notification area (you may need
-   to click the `^` arrow to see the icon).
+3. The app shows the welcome screen and then lives in the notification area (you may need to
+   click the `^` arrow to see the icon).
+
+## Upgrading from Obsidian GDrive Launcher 0.1
+
+Version 0.2 is the same project under a new name. On its first start, Obsidian Manager imports
+the 0.1 settings: your account, your vault (as the first vault of the library), its sync
+interval, exclusions and sync state. The next sync continues where 0.1 left off, **without a
+resync**. The old files are only read, never changed. Once Obsidian Manager works, you can
+uninstall Obsidian GDrive Launcher.
 
 ## Using it
 
-- **Use the launcher instead of the Obsidian shortcut.** Pin it to the taskbar / Dock or put it
-  on the desktop. Starting it again while it runs just syncs and opens Obsidian (only one
-  instance ever runs).
-- **First run:** the wizard asks for the vault folder, an account and remote folder (validated
-  step by step), the sync interval (default 5 minutes), then previews the initial two-way sync
-  and runs it after you confirm.
-- **One-time step in Obsidian:** the launcher opens the vault through
-  `obsidian://open?path=…`, which only works for folders Obsidian already knows. If the
-  launcher tells you the vault is not registered, open Obsidian once, choose **Open folder as
-  vault** and pick the same folder. The launcher never edits Obsidian's own settings.
+- **Use Obsidian Manager instead of the Obsidian shortcut.** Pin it to the taskbar or Dock.
+  Starting it syncs your last used vault and opens Obsidian on it; your other vaults are synced
+  in the background. Starting it again while Obsidian runs shows the vault library.
+- **First run:** connect an account, then the vault browser shows the account's vault folder.
+  Pick a vault and click **Open**, or click **New vault**. Obsidian Manager proposes a local
+  folder, shows what will be downloaded or uploaded, and runs the first sync after you confirm.
+- **The vault folder:** each account has one (default `/Obsidian`, created if missing, can be
+  changed with **Change vault folder…**). Obsidian Manager lists and changes only that folder and
+  what is inside it, never the rest of your cloud.
+- **Vaults:** a folder that contains `.obsidian/` is a vault. **Create vault here** turns a plain
+  folder into a vault and keeps its files. **Remove from library** only stops syncing: the files
+  stay on your computer and in the cloud.
+- **One-time step in Obsidian:** Obsidian Manager opens a vault through
+  `obsidian://open?path=…`, which works only for folders Obsidian already knows. If the app tells
+  you the vault is not registered, open Obsidian once, choose **Open folder as vault** and pick
+  the same folder. Obsidian Manager never edits Obsidian's own settings.
 - **What is not synced:** `.obsidian/workspace.json`, `.obsidian/workspace-mobile.json`, the
-  vault's `.trash/`, `.DS_Store` and `Thumbs.db`. You can add more patterns in Settings (this
-  requires a guided resync).
-- **Monitoring is per application, not per vault.** The launcher watches whether the Obsidian
-  app runs. If you keep Obsidian open on another vault, periodic syncing continues, and the
-  final sync happens when the Obsidian app quits.
-- **Quit** from the tray: if Obsidian is open, one final sync runs first; a running sync gets up
-  to 60 seconds to finish ("Finishing sync…").
-- **Filenames:** names with `: * ? " < > |`, trailing dots/spaces, Windows reserved names
-  (`CON`, `NUL`, …) or case-only differences are reported in the status window. They still sync
-  (Windows sees look-alike characters), but you may want to rename them.
+  vault's `.trash/`, `.DS_Store` and `Thumbs.db`. Add more patterns in the vault's settings
+  (this asks for a quick resync of that vault).
+- **Large files:** any size up to the provider's limit — Dropbox 2 TB, OneDrive 250 GB, Google
+  Drive 5 TB, MEGA no limit. A file over the limit is skipped and listed in the vault's
+  warnings; the rest of the vault syncs normally.
+- **Monitoring is per application, not per vault.** Obsidian Manager watches whether the Obsidian
+  app runs. While it does, every vault syncs on its own interval; when it quits, every vault gets
+  a final sync.
+- **Quit** from the tray: if Obsidian is open, final syncs run first; a running sync gets up to
+  60 seconds to finish ("Finishing sync…").
+- **Filenames:** names with `: * ? " < > |`, trailing dots or spaces, Windows reserved names
+  (`CON`, `NUL`, …) or case-only differences are reported in the vault's warnings. They still
+  sync (Windows sees look-alike characters), but you may want to rename them.
 
 ### Updates
 
-The launcher checks GitHub for a newer release at start and once a day. When there is one, the
-status window shows **Version X is available** with a **Download installer** button for your
-system (and a notification). Quit the launcher from the tray, run the downloaded installer, and
-start it again: settings, accounts and sync state are kept. Nothing is installed automatically.
+Obsidian Manager checks GitHub for a newer release at start and once a day. When there is one,
+the app shows **Version X is available** with a **Download installer** button for your system
+(and a notification). Quit the app from the tray, run the downloaded installer, and start it
+again: settings, accounts and sync state are kept. Nothing is installed automatically.
 
 ## Accounts
 
-You can store several accounts; exactly one is bound to the vault. Every account must pass a
-5-step check (configuration, connection, folder access, quota, a real write test) before it can
-be used. Failures show the cause, the raw error and suggested fixes, and are written to a
-diagnostics log (**Logs** in the tray).
+You can connect several accounts, and open several vaults from each. Every account passes a
+step-by-step check against its vault folder (configuration, connection, folder access, quota,
+a real write test). Failures show the cause, the raw error and suggested fixes, and are written
+to a diagnostics log (**Activity & logs**). An account that vaults still use cannot be
+disconnected: the app names those vaults.
 
-### Google Drive – user login (recommended)
+### Dropbox and OneDrive (recommended)
+
+Click **Dropbox** or **OneDrive**, sign in in the browser page that opens and allow access.
+Nothing else to set up: no key, ID or secret. Your password is never entered in Obsidian
+Manager. Waiting for the browser times out after 5 minutes.
+
+- **OneDrive** works with **personal** Microsoft accounts (Outlook, Hotmail, Live, Microsoft 365
+  Personal or Family). Work or school accounts are not supported yet; the app says so.
+- **Dropbox** uses the full Dropbox, limited by Obsidian Manager to the vault folder (default
+  `/Obsidian`).
+
+### Google Drive (advanced)
 
 Google login uses **your own** Google OAuth client: nothing is shared between users and no
 secret is built into the app. You create it once (about 10 minutes, free), then log in with the
@@ -104,7 +144,7 @@ browser like any other app.
 **Create your OAuth client (once):**
 
 1. Open [Google Cloud Console](https://console.cloud.google.com/) with your Google account and
-   create a project (any name, e.g. `obsidian-launcher`).
+   create a project (any name, e.g. `obsidian-manager`).
 2. **APIs & Services → Library**: enable **Google Drive API**.
 3. **Google Auth Platform → Branding** (OAuth consent screen): app name, your email as support
    and developer contact. Audience: **External**.
@@ -117,88 +157,71 @@ browser like any other app.
 6. **Google Auth Platform → Clients → Create client**, type **Desktop app**. Copy the **client
    ID** and **client secret**.
 
-**Log in:**
+**Log in:** on the welcome screen (or **Accounts → Connect an account**) open **More providers
+→ Google Drive → Set up**, paste the client ID and secret, and click **Log in with browser**.
 
-1. In the wizard (or Settings → Accounts) choose **Google Drive – user login**, paste the client
-   ID and secret, and click **Log in with browser**.
-2. Sign in with your Google account in the page that opens and allow access. Waiting times out
-   after 5 minutes.
-3. Enter the remote folder as a path under My Drive, for example `Obsidian/MyVault`. The
-   launcher creates it.
+The app asks only for `drive.file`: it can see and change **only the files it created itself**,
+never the rest of your Drive. So a vault uploaded to Drive by another tool (e.g. Google Drive for
+desktop) is not visible: keep it in a local folder and create a new vault from it, or use
+Dropbox or OneDrive. Every machine logs in with the same Google account.
 
-Files use your own Drive / Google One storage. The client ID and secret are stored only on your
-computer, in the launcher's config folder with user-only permissions; use the same client on
-all your machines.
-
-The launcher asks only for `drive.file`: it can see and change **only the files it created
-itself**, never the rest of your Drive. So:
-
-- Keep the vault in its local folder the first time: the initial sync uploads it. A vault that
-  was uploaded to Drive by another tool (e.g. Google Drive for desktop) is not visible to the
-  launcher; download it locally first, then run the initial sync into a new remote folder.
-- Every machine logs in with the same Google account and uses the same remote path.
-
-Why not a ready-made client: rclone's shared Google client is being retired by rclone during
-2026, and a client shared by all users would mean a secret built into the app. With your own
-client nothing depends on a third party.
+Why not a ready-made client: rclone's shared Google client is being retired during 2026, and a
+client shared by all users would mean a secret built into the app.
 
 ### Google Drive – Service Account + Shared Drive (Google Workspace)
 
-Service accounts created after 15 April 2025 have **no storage quota**: they cannot save files
-into a personal "My Drive", even if the folder is shared with them (Google answers
-`storageQuotaExceeded`). The launcher's write test catches this and says so. Use a Service
+For teams. Service accounts created after 15 April 2025 have **no storage quota**: they cannot
+save files into a personal "My Drive", even if the folder is shared with them. Use a Service
 Account only with a **Shared Drive**:
 
 1. In Google Cloud Console: create a project, enable the **Google Drive API**, create a
    **Service Account**, and under **Keys → Add key → JSON** download its key.
 2. In Google Drive create a **Shared Drive** (Workspace accounts only) and a folder in it for
-   the vault.
+   your vaults.
 3. Share the Shared Drive (or the folder) with the Service Account's email
-   (`…@….iam.gserviceaccount.com`) as **Content manager**. The launcher shows this email with a
-   copy button.
-4. In the launcher choose **Google Drive – Service Account**, pick the JSON key, paste the
-   folder URL (`https://drive.google.com/drive/folders/<id>`) or ID and, optionally, the Shared
-   Drive ID.
+   (`…@….iam.gserviceaccount.com`) as **Content manager**.
+4. In Obsidian Manager open **Google Drive → Set up → Use a Service Account key**, pick the JSON
+   key and paste the folder URL (`https://drive.google.com/drive/folders/<id>`) or ID. That
+   folder becomes the account's vault folder.
 
-The key is copied into the launcher's config folder with user-only permissions, so you can
-delete the downloaded file.
+The key is copied into the app's config folder with user-only permissions, so you can delete the
+downloaded file.
 
-### Dropbox
+### MEGA (experimental)
 
-Choose **Dropbox**, click **Log in with browser**, sign in to Dropbox in the page that opens and
-allow access, then enter the folder path, e.g. `/Obsidian/MyVault` (the launcher offers to
-create it). Your Dropbox password is never entered in the launcher.
-
-By default the login uses rclone's Dropbox app, which follows Dropbox's current model (scoped
-access, short-lived tokens with offline refresh). To use **your own** Dropbox app instead:
-create a **Scoped access** app with **Full Dropbox** access at
-[dropbox.com/developers/apps](https://www.dropbox.com/developers/apps), enable the permissions
-`files.metadata.write`, `files.content.write`, `files.content.read`, `sharing.write` and
-`account_info.read`, add the redirect URI `http://localhost:53682/`, and paste its app key and
-secret under **Advanced: use your own Dropbox app** when logging in.
+Enter your MEGA email and password. The password is stored only on your computer (obscured, in a
+file readable only by you) and is never written to logs. **An account with two-step
+verification cannot sync unattended:** background syncs fail with a message that says so. Turn
+two-step verification off for that account, or use Dropbox or OneDrive.
 
 ### Where things are stored
 
-| | macOS | Windows |
-|---|---|---|
-| Settings, rclone config, keys | `~/Library/Application Support/io.github.federicocunico.obsidian-gdrive-launcher/` | `%APPDATA%\io.github.federicocunico.obsidian-gdrive-launcher\` |
-| Sync state and rclone workdir | same as above | `%APPDATA%\io.github.federicocunico.obsidian-gdrive-launcher\` |
-| Logs | `~/Library/Logs/io.github.federicocunico.obsidian-gdrive-launcher/` | `%LOCALAPPDATA%\io.github.federicocunico.obsidian-gdrive-launcher\logs\` |
+- **Settings, rclone config, keys:** macOS
+  `~/Library/Application Support/io.github.federicocunico.obsidian-manager/`, Windows
+  `%APPDATA%\io.github.federicocunico.obsidian-manager\`
+- **Sync state per vault and rclone workdirs:** same folder, under `vaults/`
+- **Logs:** macOS `~/Library/Logs/io.github.federicocunico.obsidian-manager/`, Windows
+  `%LOCALAPPDATA%\io.github.federicocunico.obsidian-manager\logs\`
 
-The launcher uses its own `rclone.conf` and never reads or changes your personal rclone setup.
-Tokens and keys are never written to logs.
+Obsidian Manager uses its own `rclone.conf` and never reads or changes your personal rclone
+setup. Tokens, keys and passwords are never written to logs.
+
+## Privacy
+
+Obsidian Manager collects no data. Logins stay on your computer, and files go straight from your
+computer to your cloud provider. See [PRIVACY.md](PRIVACY.md).
 
 ## Troubleshooting
 
-- **Sync paused — action required:** open the tray status entry (or **Settings → Recovery**).
-  Depending on the cause it offers *Preview/Run resync*, *Restore from remote*, *Confirm
-  deletions* or *Log in again*.
+- **A vault card says "Needs attention":** click **Review**. Depending on the cause the vault
+  page offers *Preview resync*, *Restore*, *Confirm deletions* or *Log in again*. Only that
+  vault is paused.
 - **Conflicts:** both versions are kept as `name.conflict1.md` and `name.conflict2.md` on both
   sides. Merge them in Obsidian and delete the extra copy.
 - **Duplicate names on Google Drive:** Drive allows two files with the same name in one folder,
-  which bisync cannot handle. Clean up with rclone's dedupe (the launcher never deduplicates
-  on its own), for example `rclone dedupe --dedupe-mode interactive <remote>:<folder>`.
-- **Port 53682 in use during login:** close other rclone logins and retry.
+  which bisync cannot handle. Clean up with rclone's dedupe (the app never deduplicates on its
+  own), for example `rclone dedupe --dedupe-mode interactive <remote>:<folder>`.
+- **Port 53682 in use during login:** close other logins (or rclone) and retry.
 
 ## Development
 
@@ -213,13 +236,16 @@ npm ci
 node scripts/fetch-rclone.mjs
 ```
 
-Downloads the rclone version pinned in `rclone.version` for your machine, verifies it
-against the official `SHA256SUMS` and installs it as `src-tauri/binaries/rclone-<triple>`
-(git-ignored). Pass `--target <triple>` for another target.
+Downloads the rclone version pinned in `rclone.version` for your machine, verifies it against
+the official `SHA256SUMS` and installs it as `src-tauri/binaries/rclone-<triple>` (git-ignored).
+Pass `--target <triple>` for another target.
 
 ```bash
 npm run tauri dev
 ```
+
+Without `DROPBOX_APP_KEY` / `ONEDRIVE_CLIENT_ID` in the build environment, Dropbox falls back to
+rclone's own Dropbox app and OneDrive shows "Not available in this build".
 
 Tests and checks (the same as CI):
 
@@ -231,28 +257,34 @@ cd src-tauri && cargo fmt --check && cargo clippy --all-targets --features integ
 npm run typecheck && npm run lint && npm test
 ```
 
-`--features integration` runs real local-to-local `rclone bisync` scenarios (conflicts, safety
-stop, resync, interrupted runs). Classifier tests use rclone output captured from the pinned
-version in `src-tauri/tests/fixtures/rclone/`.
+`--features integration` runs real local-to-local `rclone bisync` scenarios: conflicts, safety
+stop, resync, interrupted runs, two vaults on one remote, the vault browser, dropped files and
+the import from 0.1. Classifier tests use rclone output captured from the pinned version in
+`src-tauri/tests/fixtures/rclone/`.
+
+End-to-end runs without a cloud account: in debug builds, `OM_E2E_REMOTE_ROOT=<folder>` turns
+every account into an rclone alias onto that local folder.
 
 Layout: `src-tauri/src/` (Rust backend: `rclone/` runner and parsing, `sync/` coordinator and
-classification, `accounts/` profiles, login and validation, `obsidian/` integration, `tray.rs`,
-`update_check.rs`, `commands.rs`), `src/` (TypeScript UI), `scripts/`, `.github/workflows/`. The
-design and specs are in `openspec/`.
+classification, `accounts/` profiles, logins and validation, `library.rs` vault rules,
+`obsidian/` integration, `tray.rs`, `update_check.rs`, `commands.rs`), `src/` (TypeScript UI),
+`scripts/`, `.github/workflows/`. The design and specs are in `openspec/`.
 
 ## Maintainers: releases
 
 Releases are built by `.github/workflows/release.yml` when a tag `v*` is pushed. It checks that
-the tag matches the version in all three manifests, builds the Windows (`.msi`, `.exe`) and
-macOS (two `.dmg`) installers, uploads them to a **draft** release, and publishes the release
-only when every build succeeded. No repository secret is needed (only the automatic
-`GITHUB_TOKEN`): the app contains no OAuth secret and no update-signing key.
+the tag matches the version in all three manifests, builds the Windows (`.msi`, `.exe`) and macOS
+(two `.dmg`) installers, uploads them to a **draft** release, and publishes the release only when
+every build succeeded. No repository secret is needed (only the automatic `GITHUB_TOKEN`): the
+app contains no OAuth secret and no update-signing key.
 
 ### App registrations (Dropbox and Microsoft)
 
-Dropbox and OneDrive login need the project's own app registrations. They contain **no secret**:
+Dropbox and OneDrive login use the project's own app registrations. They contain **no secret**:
 the app uses OAuth with PKCE and a loopback redirect, and only the public app/client ID is
-compiled into the app (`src-tauri/src/accounts/public_apps.rs`). One-time setup, free:
+compiled in. The release workflow reads both IDs from **repository variables** (Settings →
+Secrets and variables → Actions → **Variables**): `DROPBOX_APP_KEY` and `ONEDRIVE_CLIENT_ID`.
+One-time setup, free:
 
 **Dropbox**
 
@@ -264,7 +296,7 @@ compiled into the app (`src-tauri/src/accounts/public_apps.rs`). One-time setup,
    `PRIVACY.md`.
 4. **Permissions**: enable `files.metadata.read`, `files.metadata.write`, `files.content.read`,
    `files.content.write` and `account_info.read`, then **Submit**.
-5. Copy the **App key** (not the secret) into `DROPBOX_APP_KEY` in `public_apps.rs`.
+5. Copy the **App key** (not the secret) into the repository variable `DROPBOX_APP_KEY`.
 6. The app starts in *development* status (up to 500 users). When the dashboard shows about 40
    linked users, click **Apply for production**: after 50 users Dropbox gives two weeks before it
    blocks new logins until approval.
@@ -279,7 +311,7 @@ compiled into the app (`src-tauri/src/accounts/public_apps.rs`). One-time setup,
 4. **API permissions**: Microsoft Graph delegated `Files.ReadWrite`, `User.Read`,
    `offline_access`.
 5. **Branding & properties**: privacy statement URL → this repository's `PRIVACY.md`.
-6. Copy the **Application (client) ID** into `ONEDRIVE_CLIENT_ID` in `public_apps.rs`.
+6. Copy the **Application (client) ID** into the repository variable `ONEDRIVE_CLIENT_ID`.
 
 Keep both developer accounts protected with two-step verification: whoever controls them can
 change the apps' redirect URIs.
@@ -292,15 +324,15 @@ change the apps' redirect URIs.
 2. Tag and push:
 
    ```bash
-   git tag v0.1.0 && git push origin v0.1.0
+   git tag v0.2.0 && git push origin v0.2.0
    ```
 
 3. Watch **Actions → Release**. When it finishes, the release contains the installers. Tags
-   with a `-` (e.g. `v0.2.0-rc.1`) are published as pre-releases, which the in-app update
-   banner ignores.
+   with a `-` (e.g. `v0.3.0-rc.1`) are published as pre-releases, which the in-app update banner
+   ignores.
 
-A mismatched tag fails the `verify` job before anything is built. Installed launchers show the
-new version within a day (or at next start).
+A mismatched tag fails the `verify` job before anything is built. Installed apps (including
+Obsidian GDrive Launcher 0.1) show the new version within a day, or at next start.
 
 ### Bumping rclone
 
