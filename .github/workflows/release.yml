@@ -78,6 +78,9 @@ jobs:
     # Also when the macOS job never got a runner (the build job is then not successful).
     if: always() && needs.verify.result == 'success'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read # list this run's jobs
     steps:
       - name: Publish the draft release (Windows required, macOS only if it got a runner)
         env:
