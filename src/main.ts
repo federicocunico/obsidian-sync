@@ -1,107 +1,137 @@
-// Single hidden `main` window with hash routes (design D13).
+// Single hidden `main` window with hash routes. Sidebar screens (vaults, accounts, logs,
+// settings) follow the approved "Vault library" mockup; flows (welcome, browser, vault, status)
+// are full-width.
 import "./styles.css";
 import { api, events } from "./api";
-import { clear, h } from "./dom";
+import { brandMark, clear, h } from "./dom";
 import { parseRoute, type Route } from "./format";
+import { ctx, refreshAll, refreshStatus } from "./state";
 import { S } from "./strings";
-import type { OpenResult, StatusDto } from "./types";
+import type { OpenResult } from "./types";
+import { accountsView } from "./views/accounts";
+import { appSettingsView } from "./views/appsettings";
+import { browserView } from "./views/browser";
+import { libraryView } from "./views/library";
 import { logsView } from "./views/logs";
-import { recoveryView } from "./views/recovery";
-import { settingsView } from "./views/settings";
 import { statusView } from "./views/status";
-import { wizardView } from "./views/wizard";
+import { vaultView } from "./views/vault";
+import { welcomeView } from "./views/welcome";
+import { installDropHandler } from "./drop";
+
+/** A mounted view: `update` re-renders on backend events, `dispose` cleans up. */
+export interface View {
+  update?: () => void;
+  dispose?: () => void;
+}
 
 const app = document.getElementById("app")!;
-const content = h("main", {});
-let status: StatusDto | null = null;
-let guidance: OpenResult | null = null;
-let dispose: (() => void) | null = null;
+let view: View | null = null;
 let current: Route | null = null;
+let guidance: OpenResult | null = null;
 
-function nav(): HTMLElement {
-  const link = (r: Route, label: string) => h("a", { href: `#/${r}`, class: current === r ? "active" : "" }, label);
-  return h("nav", {}, h("span", { class: "brand" }, S.app), link("status", S.nav.status), link("settings", S.nav.settings), link("logs", S.nav.logs));
+const SIDEBAR: Route[] = ["library", "accounts", "logs", "settings"];
+
+function sidebar(route: Route): HTMLElement {
+  const link = (r: Route, label: string) =>
+    h("a", { href: `#/${r}`, class: route === r ? "active" : "", "aria-current": route === r ? "page" : undefined }, label);
+  return h("nav", { class: "sidebar", "aria-label": "Main" },
+    h("div", { class: "brand" }, brandMark(32), h("span", {}, S.app)),
+    link("library", S.nav.vaults),
+    link("accounts", S.nav.accounts),
+    link("logs", S.nav.logs),
+    link("settings", S.nav.settings),
+    h("div", { class: "spacer" }),
+    h("p", { class: "fineprint" }, `v${ctx.status.app_version} · ${S.unofficial}`));
 }
 
-async function refreshStatus() {
-  status = await api.getStatus();
-}
-
-async function render(force = false) {
-  const route = parseRoute(location.hash);
-  if (!status) await refreshStatus();
-  const st = status!;
-  // Only views that are purely status-driven re-render on every event.
-  const live = route === "status";
-  if (!force && route === current && !live) return;
-  dispose?.();
-  dispose = null;
+async function render(): Promise<void> {
+  const { route, params } = parseRoute(location.hash);
+  view?.dispose?.();
+  view = null;
   current = route;
-  const view = h("div", { class: `view ${route}` });
+  await refreshAll().catch(() => undefined);
+  // No account yet: every screen except logs leads to the welcome flow.
+  const root = h("main", { class: `view ${route}` });
   switch (route) {
-    case "status":
-      statusView(view, st, guidance);
+    case "library":
+      view = libraryView(root);
       break;
-    case "wizard":
-      dispose = wizardView(view, st);
+    case "welcome":
+    case "connect":
+      view = welcomeView(root, params, route === "welcome");
+      break;
+    case "browser":
+      view = browserView(root, params);
+      break;
+    case "vault":
+      view = vaultView(root, params);
+      break;
+    case "accounts":
+      view = accountsView(root, params);
+      break;
+    case "logs":
+      view = logsView(root, params.get("file"));
       break;
     case "settings":
-    case "accounts":
-      dispose = settingsView(view, st);
+      view = appSettingsView(root);
       break;
-    case "logs": {
-      const q = new URLSearchParams(location.hash.split("?")[1] ?? "");
-      logsView(view, q.get("file"));
+    case "status":
+      view = statusView(root, params, () => guidance);
       break;
-    }
-    case "recovery":
-      recoveryView(view, st, async () => {
-        await refreshStatus();
-        return status!;
-      });
-      break;
+    default:
+      view = libraryView(root);
   }
-  clear(content, view);
-  const old = app.querySelector("nav");
-  const n = nav();
-  if (old) old.replaceWith(n);
-  else app.prepend(n);
+  if (SIDEBAR.includes(route)) clear(app, h("div", { class: "shell" }, sidebar(route), root));
+  else clear(app, root);
 }
 
-window.addEventListener("hashchange", () => void render(true));
+function update(): void {
+  view?.update?.();
+}
+
+window.addEventListener("hashchange", () => void render());
 
 void (async () => {
-  clear(app, content);
   await refreshStatus();
   const pending = await api.routeReady();
-  await refreshStatus();
   if (pending && pending !== location.hash) location.hash = pending;
-  await render(true);
-  await events.status(async () => {
-    await refreshStatus();
-    if (current === "status") void render();
+  else await render();
+  await events.status(async (s) => {
+    ctx.status.coord = s;
+    update();
   });
   await events.boot(async (b) => {
-    const before = status?.boot.stage;
-    await refreshStatus();
-    if (current === "status") void render();
-    // The wizard opens at the step chosen by the boot decision, which may arrive after load.
-    else if (current === "wizard" && b.stage === "onboarding" && before !== "onboarding") void render(true);
+    const before = ctx.status.boot.stage;
+    ctx.status.boot = b;
+    if (b.stage === "onboarding" && before !== "onboarding" && current !== "welcome") location.hash = "#/welcome";
+    update();
   });
   await events.progress((p) => {
-    if (status?.coord) status.coord.progress = p;
-    if (current === "status") void render();
+    if (p.vault) ctx.progress.set(p.vault, p);
+    if (ctx.status.coord) ctx.status.coord.progress = p;
+    update();
+  });
+  await events.runFinished(async (vault) => {
+    if (vault) ctx.progress.delete(vault);
+    await refreshAll().catch(() => undefined);
+    update();
   });
   await events.navigate((r) => {
     if (location.hash !== r) location.hash = r;
-    else void render(true);
+    else void render();
   });
-  await events.guidance(async () => {
-    guidance = await api.openObsidian().catch(() => null);
-    void render(true);
+  await events.guidance((r) => {
+    guidance = r;
+    if (current === "status") update();
+    else location.hash = "#/status";
   });
   await events.updateAvailable(async () => {
     await refreshStatus();
-    if (current === "status") void render();
+    update();
   });
+  await events.profilesChanged(async () => {
+    await refreshAll().catch(() => undefined);
+    update();
+  });
+  await installDropHandler();
 })();

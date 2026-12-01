@@ -1,5 +1,5 @@
 // Pure presentation helpers (unit-tested with Vitest).
-import type { Boot, CoordStatus, Outcome, PauseReason, Progress, StepStatus } from "./types";
+import type { Boot, CoordStatus, Outcome, PauseReason, Profile, Progress, RemoteEntry, StepStatus, Vault, VaultStatus } from "./types";
 import { S } from "./strings";
 
 export function bytes(n: number | null | undefined): string {
@@ -33,6 +33,15 @@ export function localDateTime(iso: string): string {
   return d.toLocaleString([], { dateStyle: "short", timeStyle: "short" });
 }
 
+/** "Today 14:32" or a short date, for listings. */
+export function shortDate(iso: string | null, now = new Date()): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return "";
+  if (d.toDateString() === now.toDateString()) return `Today ${localTime(iso)}`;
+  return d.toLocaleDateString([], { day: "numeric", month: "short", year: d.getFullYear() === now.getFullYear() ? undefined : "numeric" });
+}
+
 export const outcomeLabel: Record<Outcome, string> = S.outcomes;
 
 export type Tone = "ok" | "warn" | "error" | "info";
@@ -59,16 +68,16 @@ export function needsRecovery(o: Outcome): boolean {
   return ["NeedsResync", "SafetyStop", "AuthError", "QuotaExceeded", "ConfigError"].includes(o);
 }
 
-export function bootLabel(b: Boot): string {
+export function bootLabel(b: Boot, vaultName: (id: string) => string = (id) => id): string {
   switch (b.stage) {
     case "starting":
       return S.boot.starting;
     case "syncing":
-      return S.boot.syncing;
+      return `${S.boot.syncing} ${vaultName(b.vault)}`;
     case "launching":
       return S.boot.launching;
     case "decision":
-      return S.boot.decision;
+      return `${vaultName(b.vault)}: ${S.boot.decision}`;
     case "onboarding":
       return S.boot.onboarding;
     case "resident":
@@ -87,14 +96,61 @@ export function progressFraction(p: Progress): number | null {
   return null;
 }
 
-export function statusLine(s: CoordStatus | null): string {
-  if (!s) return S.boot.starting;
-  if (s.running) return S.tray.syncing;
-  if (s.engine_error) return s.engine_error;
-  if (s.paused) return S.tray.paused;
-  if (!s.last) return S.tray.never;
-  const t = localTime(s.last.started_at);
-  return s.last.outcome === "Success" ? `${S.tray.last} ${t} ✓` : `${S.tray.lastFailed(t)} — ${outcomeLabel[s.last.outcome]}`;
+export function progressText(p: Progress): string {
+  const parts = [phaseLabel(p.phase)];
+  if (p.total_transfers) parts.push(`${p.transfers} of ${p.total_transfers}`);
+  if (p.current_file) parts.push(p.current_file);
+  return parts.join(" · ");
+}
+
+export interface Badge { tone: Tone | "sync"; label: string }
+
+/** A vault card's badge: syncing, needs attention, warning, synced at, not synced. */
+export function vaultBadge(c: CoordStatus | null, v: VaultStatus | undefined): Badge {
+  if (!v) return { tone: "info", label: S.vault.notSynced };
+  if (c?.running_vault === v.id) return { tone: "sync", label: S.vault.syncing };
+  if (v.paused || (v.last && needsRecovery(v.last.outcome))) return { tone: "error", label: S.vault.attention };
+  if (!v.initialized) return { tone: "warn", label: S.vault.setup };
+  if (v.queued) return { tone: "info", label: S.vault.queued };
+  if (!v.last) return { tone: "info", label: S.vault.notSynced };
+  const t = localTime(v.last.started_at);
+  switch (outcomeTone(v.last.outcome)) {
+    case "ok":
+      return v.last.hazards.length ? { tone: "warn", label: `${S.vault.syncedAt(t)} · ${S.vault.warnings}` } : { tone: "ok", label: S.vault.syncedAt(t) };
+    case "warn":
+      return { tone: "warn", label: v.last.outcome === "SuccessWithConflicts" ? `${S.vault.syncedAt(t)} · ${S.vault.conflicts}` : S.vault.retry };
+    default:
+      return { tone: "error", label: S.vault.attention };
+  }
+}
+
+/** One line explaining a vault that needs attention. */
+export function attentionText(v: VaultStatus): string | null {
+  const last = v.last;
+  if (last?.outcome === "SafetyStop" && last.blocked) {
+    return S.vault.safetyStop(last.blocked.count, last.blocked.total, last.blocked.side);
+  }
+  if (last && needsRecovery(last.outcome)) return last.cause?.cause ?? outcomeLabel[last.outcome];
+  if (v.paused) return `${S.vault.paused}: ${S.pause[v.paused]}`;
+  if (!v.initialized) return S.vault.needsFirstSync;
+  return null;
+}
+
+export function summaryLine(c: CoordStatus | null, vaults: Vault[], accounts: number): string {
+  const n = vaults.length;
+  const parts = [`${n} ${n === 1 ? "vault" : "vaults"}`, `${accounts} ${accounts === 1 ? "account" : "accounts"}`];
+  if (c?.running) parts.push(S.vault.syncing.toLowerCase());
+  else {
+    const bad = c?.vaults.filter((v) => v.paused || (v.last && needsRecovery(v.last.outcome))).length ?? 0;
+    if (bad) parts.push(bad === 1 ? "1 needs attention" : `${bad} need attention`);
+  }
+  return parts.join(" · ");
+}
+
+export function providerLine(p: Profile | undefined): string {
+  if (!p) return S.vault.noAccount;
+  const who = p.identity ?? p.label;
+  return `${S.provider[p.kind]} · ${who}`;
 }
 
 export function stepIcon(s: StepStatus): string {
@@ -116,10 +172,38 @@ export function parseExcludes(text: string): string[] {
     .filter((l) => l.length > 0);
 }
 
-export const ROUTES = ["status", "wizard", "settings", "accounts", "logs", "recovery"] as const;
+/** Breadcrumb segments from the account root down to `path` (both relative, `/`-separated). */
+export function crumbs(root: string, path: string): { name: string; path: string }[] {
+  const r = root.replace(/^\/+|\/+$/g, "");
+  const p = path.replace(/^\/+|\/+$/g, "");
+  const out = [{ name: r.split("/").pop() || "/", path: r }];
+  if (p === r || !p.startsWith(r ? `${r}/` : "")) return out;
+  const rest = (r ? p.slice(r.length + 1) : p).split("/").filter(Boolean);
+  let acc = r;
+  for (const seg of rest) {
+    acc = acc ? `${acc}/${seg}` : seg;
+    out.push({ name: seg, path: acc });
+  }
+  return out;
+}
+
+/** The library vault opened from this remote folder, if any. */
+export function openedVault(vaults: Vault[], accountId: string, e: RemoteEntry): Vault | undefined {
+  return vaults.find((v) => v.account_id === accountId && v.remote_path === e.path);
+}
+
+export const ROUTES = ["library", "welcome", "connect", "browser", "vault", "accounts", "logs", "settings", "status", "wizard", "recovery"] as const;
 export type Route = (typeof ROUTES)[number];
 
-export function parseRoute(hash: string): Route {
-  const r = hash.replace(/^#\/?/, "").split(/[/?]/)[0];
-  return (ROUTES as readonly string[]).includes(r) ? (r as Route) : "status";
+export interface ParsedRoute { route: Route; params: URLSearchParams }
+
+/** `#/vault?vault=abc` → route and params. Legacy routes map to their new screens. */
+export function parseRoute(hash: string): ParsedRoute {
+  const body = hash.replace(/^#\/?/, "");
+  const [name, query = ""] = body.split("?");
+  const params = new URLSearchParams(query);
+  const r = name.split("/")[0];
+  if (r === "recovery") return { route: params.get("vault") ? "vault" : "library", params };
+  if (r === "wizard") return { route: "welcome", params };
+  return { route: (ROUTES as readonly string[]).includes(r) ? (r as Route) : "library", params };
 }

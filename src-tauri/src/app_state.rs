@@ -357,10 +357,12 @@ impl ContextProvider for AppCore {
             sa_key: (p.kind == ProfileKind::DriveServiceAccount)
                 .then(|| profiles::sa_key_path(&self.paths, &p.id)),
             section_exists: self.section_exists(&p.id),
-            has_token: match rclone_conf::secret_key(p.kind) {
-                Some(key) => self.section_has(&p.id, key),
-                None => true,
-            },
+            // Test remotes (aliases onto a local folder) need no login.
+            has_token: self.test_remote_root.is_some()
+                || match rclone_conf::secret_key(p.kind) {
+                    Some(key) => self.section_has(&p.id, key),
+                    None => true,
+                },
             vault: None,
             profile: p,
         })

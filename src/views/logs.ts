@@ -2,9 +2,10 @@
 import { api, errText } from "../api";
 import { banner, button, clear, h } from "../dom";
 import { duration, localDateTime, outcomeLabel, outcomeTone } from "../format";
+import type { View } from "../main";
 import type { RunSummary } from "../types";
 
-export function logsView(root: HTMLElement, selectedFile: string | null): void {
+export function logsView(root: HTMLElement, selectedFile: string | null): View {
   let runs: RunSummary[] = [];
   let selected = selectedFile;
   let text = "";
@@ -25,7 +26,8 @@ export function logsView(root: HTMLElement, selectedFile: string | null): void {
   function render() {
     const sel = runs.find((r) => r.log_file === selected);
     clear(root,
-      h("h2", {}, "Logs"),
+      h("div", { class: "page-head" }, h("div", { class: "grow" }, h("h1", {}, "Activity & logs"),
+        h("p", { class: "muted" }, "Every sync, check and login of every vault, newest first. Secrets are removed from the output."))),
       h("div", { class: "row" }, button("Open log folder", () => void api.openLogDir()), button("Refresh", () => void load())),
       error ? banner("error", error) : null,
       h("div", { class: "logs" },
@@ -43,4 +45,5 @@ export function logsView(root: HTMLElement, selectedFile: string | null): void {
     if (selected) await open(selected);
   }
   void load();
+  return {};
 }

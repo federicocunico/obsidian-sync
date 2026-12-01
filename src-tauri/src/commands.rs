@@ -723,7 +723,7 @@ pub fn sync_all(core: Core<'_>) -> Res<()> {
     Ok(())
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 pub struct OpenResult {
     pub opened: bool,
     pub installed: bool,

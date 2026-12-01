@@ -1,234 +1,133 @@
-// Account profiles: add (Service Account / Drive login / Dropbox), choose folder, validate, bind.
-// Shared by the wizard's account step and the Settings window (remote-accounts spec).
-import { api, errText, events } from "../api";
-import { banner, button, clear, copyText, h } from "../dom";
-import { bytes, duration, localDateTime, stepIcon } from "../format";
+// Accounts (tray-ui spec: settings window — connect, re-login, change the vault folder,
+// disconnect). Disconnecting is refused while vaults use the account.
+import { api, errText } from "../api";
+import { banner, button, clear, h } from "../dom";
+import { localDateTime } from "../format";
+import type { View } from "../main";
+import { ctx, go } from "../state";
 import { S } from "../strings";
-import type { Profile, ProfileKind, ProfilesDto, StepResult, ValidationReport } from "../types";
+import type { Account, ProviderDto } from "../types";
+import { Checker, Login, megaForm, type Form } from "./connect";
 
-export interface AccountsOptions {
-  /** Called after a profile was validated and bound to the vault. */
-  onBound: (resyncRequired: boolean) => void;
-  /** Wizard mode hides delete/rename and auto-binds after a passing validation. */
-  wizard: boolean;
-}
-
-export function accountsView(root: HTMLElement, opts: AccountsOptions): () => void {
-  let data: ProfilesDto = { profiles: [], bound: null, pending_vault: null };
-  let selected: string | null = null;
-  let report: ValidationReport | null = null;
-  let live: StepResult[] = [];
-  let busy = false;
+export function accountsView(root: HTMLElement, params: URLSearchParams): View {
+  let selected = params.get("account");
   let error: string | null = null;
-  let adding: ProfileKind | null = null;
-  let oauthMsg: string | null = null;
+  let note: string | null = null;
+  let renaming: string | null = null;
+  let megaRelogin: Form | null = null;
+  let providers: ProviderDto[] = [];
+  const login = new Login(() => render());
+  const checker = new Checker(() => render());
 
-  const unlisten: Promise<() => void>[] = [
-    events.validationStep((s) => {
-      live = [...live.filter((x) => x.step !== s.step), s];
-      render();
-    }),
-    events.oauth((s) => {
-      oauthMsg =
-        s.state === "waiting_for_browser" ? "Waiting for browser login… Approve access in the page that opened." :
-        s.state === "starting" ? "Starting login…" :
-        s.state === "connected" ? "Connected" :
-        s.state === "failed" ? `Login failed: ${s.reason}` :
-        s.state === "timed_out" ? "Login timed out after 5 minutes" : "Login cancelled";
-      render();
-    }),
-  ];
-
-  async function load() {
-    data = await api.listProfiles();
-    if (!selected) selected = data.bound ?? data.profiles[0]?.id ?? null;
+  async function reload() {
+    ctx.accounts = await api.listProfiles();
     render();
   }
 
   async function act(f: () => Promise<void>) {
-    busy = true;
     error = null;
-    render();
+    note = null;
     try {
       await f();
     } catch (e) {
       error = errText(e);
-    } finally {
-      busy = false;
+    }
+    await reload();
+  }
+
+  async function relogin(a: Account) {
+    selected = a.id;
+    if (a.kind === "mega") {
+      const w = providers.find((p) => p.kind === "mega")?.warning ?? "";
+      megaRelogin = megaForm(login, w, () => { megaRelogin = null; note = "Saved."; void reload(); }, () => { megaRelogin = null; render(); }, a);
       render();
+      return;
+    }
+    if (a.kind === "drive_service_account") {
+      error = "Add the account again with a fresh JSON key to replace the Service Account key.";
+      render();
+      return;
+    }
+    const p = await login.run(() => api.startOauth({ kind: a.kind, label: a.label, profile_id: a.id }));
+    if (p) {
+      note = "Logged in again. Paused vaults of this account resume.";
+      await checker.run(a.id).catch(() => null);
+      await reload();
     }
   }
 
-  function validate(p: Profile, createMissing: boolean) {
-    live = [];
-    report = null;
-    void act(async () => {
-      report = await api.validateProfile(p.id, createMissing);
-      await load();
-      if (report.passed && opts.wizard) {
-        const r = await api.bindProfile(p.id);
-        await load();
-        opts.onBound(r.resync_required);
-      }
-    });
-  }
-
-  function stepsList(steps: StepResult[]): HTMLElement {
-    const byStep = new Map(steps.map((s) => [s.step, s]));
-    const order = ["config", "connect", "target", "quota", "write_probe"] as const;
-    return h("ol", { class: "steps" }, order.map((k) => {
-      const s = byStep.get(k);
-      const status = s?.status ?? "not_run";
-      return h("li", { class: `step ${status}` },
-        h("span", { class: "icon" }, stepIcon(status)),
-        h("span", { class: "title" }, S.steps[k]),
-        s && s.status !== "running" && s.status !== "not_run" ? h("span", { class: "muted" }, ` ${duration(s.duration_ms)}`) : null,
-        s?.status === "not_run" ? h("span", { class: "muted" }, " not run") : null,
-        s?.detail ? h("div", { class: "detail" }, s.detail) : null,
-        s?.cause ? h("div", { class: "cause" }, s.cause) : null,
-        s?.fixes.length ? h("ul", { class: "fixes" }, s.fixes.map((f) => h("li", {}, f))) : null,
-        s?.excerpt ? h("pre", { class: "excerpt" }, s.excerpt) : null,
-      );
-    }));
-  }
-
-  function targetEditor(p: Profile): HTMLElement {
-    const isDrive = p.kind !== "dropbox_oauth";
-    const sa = p.kind === "drive_service_account";
-    const current = p.target ? (p.target.folder_id ?? `/${p.target.path}`) : "";
-    const input = h("input", { type: "text", value: current, placeholder: sa ? "Folder ID or https://drive.google.com/drive/folders/…" : isDrive ? "Path under My Drive, e.g. Obsidian/MyVault" : "/Obsidian/MyVault" });
-    return h("div", {},
-      isDrive && !sa ? h("p", { class: "muted" }, "With Google login the launcher creates this folder and only sees the files it syncs itself. To bring an existing vault, keep it in the local vault folder: the initial sync uploads it.") : null,
+  function detail(a: Account): HTMLElement {
+    const nameInput = h("input", { type: "text", value: a.label, "aria-label": "Account label" });
+    return h("section", { class: "card account-detail" },
+      renaming === a.id
+        ? h("div", { class: "row nowrap" }, nameInput,
+          button("Save", () => act(async () => { await api.renameProfile(a.id, nameInput.value); renaming = null; }), "primary"),
+          button("Cancel", () => { renaming = null; render(); }, "link"))
+        : h("h2", {}, a.label),
+      h("p", { class: "muted" }, `${S.kinds[a.kind]}${a.identity ? ` · ${a.identity}` : ""}`),
+      a.client_email ? h("p", { class: "small" }, "Service Account: ", h("code", {}, a.client_email)) : null,
+      h("p", { class: "small" }, "Vault folder: ", h("code", {}, a.root.folder_id ? `${a.root.folder_id}/${a.root.path}` : `/${a.root.path}`)),
+      h("p", { class: "small" }, a.validated_at ? `Connection checked ${localDateTime(a.validated_at)}` : "Connection not checked yet"),
+      h("p", { class: "small" }, a.vaults.length ? `Used by: ${a.vaults.join(", ")}` : "No vault uses this account yet."),
       h("div", { class: "row" },
-      h("label", {}, "Remote folder ", input),
-      button("Save folder", () => act(async () => {
-        await api.setProfileTarget(p.id, input.value, sa);
-        report = null;
-        await load();
-      }), "", busy),
-    ));
-  }
-
-  function detail(p: Profile): HTMLElement {
-    const steps = live.length ? live : report?.steps ?? [];
-    const bound = data.bound === p.id;
-    return h("section", { class: "card" },
-      h("h3", {}, p.label, " ", h("span", { class: "muted" }, S.kinds[p.kind])),
-      p.client_email ? h("p", {},
-        "Share the Drive folder (or Shared Drive) with ", h("code", {}, p.client_email),
-        " as Editor / Content manager. ",
-        button("Copy", () => void copyText(p.client_email!), "small")) : null,
-      p.identity ? h("p", {}, "Connected as ", h("strong", {}, p.identity)) : null,
-      p.validated_at ? h("p", { class: "muted" }, `Validated ${localDateTime(p.validated_at)}`) : h("p", { class: "muted" }, "Not validated"),
-      targetEditor(p),
-      h("div", { class: "row" },
-        button(report && !report.passed ? "Retry" : "Validate", () => validate(p, false), "primary", busy || !p.target),
-        report?.can_create_folder ? button("Create folder", () => {
-          if (confirm("Create this folder on the remote?")) validate(p, true);
-        }, "", busy) : null,
-        report?.diag_file ? button("View diagnostics", () => { location.hash = `#/logs?file=${encodeURIComponent(report!.diag_file!)}`; }, "") : null,
-        !opts.wizard && p.validated_at && !bound ? button("Bind to vault", () => act(async () => {
-          if (!confirm("Binding another account pauses automatic sync until the guided resync completes. Continue?")) return;
-          const r = await api.bindProfile(p.id);
-          await load();
-          opts.onBound(r.resync_required);
-        }), "", busy) : null,
-        p.kind !== "drive_service_account" ? button("Log in again", () => act(async () => {
-          await api.startOauth({ kind: p.kind, label: p.label, profile_id: p.id });
-          await load();
-        }), "", busy) : null,
-        !opts.wizard && !bound ? button("Delete", () => act(async () => {
-          if (!confirm(`Delete “${p.label}” and its stored credentials?`)) return;
-          await api.deleteProfile(p.id);
-          selected = null;
-          await load();
-        }), "danger", busy) : null,
-        opts.wizard && report && !report.passed ? button("Choose another account", () => { selected = null; report = null; live = []; render(); }) : null,
-      ),
-      steps.length ? stepsList(steps) : null,
-      report?.quota ? h("p", { class: "muted" }, `Quota: total ${bytes(report.quota.total)}, used ${bytes(report.quota.used)}, free ${bytes(report.quota.free)}`) : null,
-      report?.passed ? banner("ok", "All checks passed.") : null,
-    );
-  }
-
-  function addForm(kind: ProfileKind): HTMLElement {
-    const label = h("input", { type: "text", placeholder: "Label, e.g. Personal Drive" });
-    if (kind === "drive_service_account") {
-      const key = h("input", { type: "text", placeholder: "Path to the JSON key", readOnly: true });
-      const folder = h("input", { type: "text", placeholder: "Folder ID or Drive folder URL" });
-      const shared = h("input", { type: "text", placeholder: "Shared Drive ID (optional)" });
-      return h("section", { class: "card" },
-        h("h3", {}, S.kinds[kind]),
-        h("label", {}, "Label ", label),
-        h("div", { class: "row" }, key, button("Choose key file…", async () => { key.value = (await api.pickKeyFile()) ?? key.value; })),
-        h("label", {}, "Target folder ", folder),
-        h("label", {}, "Shared Drive ", shared),
-        h("div", { class: "row" },
-          button("Add account", () => act(async () => {
-            const p = await api.addSaProfile(label.value, key.value, folder.value, shared.value || null);
-            adding = null;
-            selected = p.id;
-            await load();
-          }), "primary", busy),
-          button("Cancel", () => { adding = null; render(); })),
-      );
-    }
-    const google = kind === "drive_oauth";
-    const cid = h("input", { type: "text", placeholder: google ? "Client ID (….apps.googleusercontent.com)" : "App key (optional)" });
-    const csec = h("input", { type: "password", placeholder: google ? "Client secret" : "App secret (optional)" });
-    return h("section", { class: "card" },
-      h("h3", {}, S.kinds[kind]),
-      h("label", {}, "Label ", label),
-      google
-        ? h("div", {},
-          h("p", {}, "Google login uses your own OAuth client (created once, free). Paste its client ID and secret:"),
-          h("label", {}, "Client ID ", cid),
-          h("label", {}, "Client secret ", csec),
-          h("details", {}, h("summary", {}, "How to get them (about 10 minutes, once)"),
-            h("ol", {},
-              h("li", {}, "Open console.cloud.google.com and create a project."),
-              h("li", {}, "APIs & Services → Library: enable “Google Drive API”."),
-              h("li", {}, "Google Auth Platform → Branding: app name and your email. Audience: External."),
-              h("li", {}, "Data access: add only the scope …/auth/drive.file."),
-              h("li", {}, "Audience: “Publish app” so the status is In production (Testing expires the login after 7 days)."),
-              h("li", {}, "Clients → Create client → type “Desktop app”. Copy the client ID and secret here.")),
-            button("Open the full guide", () => void api.openExternal("readme_accounts"), "small")))
-        : h("details", {}, h("summary", {}, "Advanced: use your own Dropbox app"),
-          h("p", { class: "muted" }, "Optional. Without it, rclone's Dropbox app is used."), cid, csec),
-      oauthMsg ? h("p", { class: "muted" }, oauthMsg) : null,
-      h("div", { class: "row" },
-        button("Log in with browser", () => act(async () => {
-          const p = await api.startOauth({ kind, label: label.value, client_id: cid.value || undefined, client_secret: csec.value || undefined });
-          adding = null;
-          oauthMsg = null;
-          selected = p.id;
-          await load();
-        }), "primary", busy),
-        busy ? button("Cancel login", () => void api.cancelOauth()) : button("Cancel", () => { adding = null; render(); })),
-    );
+        button("Browse vaults", () => go(`#/browser?account=${a.id}`), "primary"),
+        button("Check connection", () => void checker.run(a.id).then(reload).catch((e) => { error = errText(e); render(); }), "", checker.running),
+        a.kind !== "drive_service_account" ? button("Log in again", () => void relogin(a), "", login.busy) : null,
+        button("Rename", () => { renaming = a.id; render(); }, "link"),
+        button("Disconnect", () => {
+          if (a.vaults.length) {
+            error = `“${a.label}” is used by ${a.vaults.join(", ")}. Remove ${a.vaults.length === 1 ? "that vault" : "those vaults"} from the library first.`;
+            render();
+            return;
+          }
+          if (confirm(`Disconnect “${a.label}”? Its stored login is deleted from this computer. No file is deleted.`)) {
+            void act(async () => {
+              await api.deleteProfile(a.id);
+              selected = null;
+            });
+          }
+        }, "danger-link")),
+      megaRelogin && selected === a.id ? megaRelogin.el : login.status(),
+      checker.view());
   }
 
   function render() {
-    const list = h("ul", { class: "profiles" }, data.profiles.map((p) =>
-      h("li", { class: p.id === selected ? "selected" : "" },
-        h("button", { class: "link", onclick: () => { selected = p.id; report = null; live = []; render(); } },
-          p.label, " ", h("span", { class: "muted" }, S.kinds[p.kind]),
-          data.bound === p.id ? h("span", { class: "badge" }, "bound") : null,
-          p.validated_at ? h("span", { class: "badge ok" }, "validated") : null))));
-    const sel = data.profiles.find((p) => p.id === selected);
+    const accounts = ctx.accounts;
+    if (selected && !accounts.some((a) => a.id === selected)) selected = null;
+    selected ??= accounts[0]?.id ?? null;
+    const sel = accounts.find((a) => a.id === selected);
+    megaRelogin?.refresh();
     clear(root,
-      h("div", { class: "accounts" },
-        h("div", { class: "row" },
-          h("strong", {}, "Add account: "),
-          (["drive_service_account", "drive_oauth", "dropbox_oauth"] as const).map((k) =>
-            button(S.kinds[k], () => { adding = k; render(); }, adding === k ? "selected" : ""))),
-        error ? banner("error", error) : null,
-        adding ? addForm(adding) : null,
-        data.profiles.length ? list : h("p", { class: "muted" }, "No accounts yet."),
-        sel && !adding ? detail(sel) : null,
-      ));
+      h("div", { class: "page-head" },
+        h("div", { class: "grow" }, h("h1", {}, "Accounts"),
+          h("p", { class: "muted" }, "Each account has a vault folder (default /Obsidian). Obsidian Manager never touches anything outside it.")),
+        button("+ Connect an account", () => go("#/connect"), "primary")),
+      note ? banner("ok", note) : null,
+      error ? banner("error", error) : null,
+      accounts.length
+        ? h("div", { class: "split" },
+          h("ul", { class: "account-list" }, accounts.map((a) => h("li", {},
+            h("button", { type: "button", class: a.id === selected ? "selected" : "", onclick: () => { selected = a.id; megaRelogin = null; render(); } },
+              h("strong", {}, a.label), h("span", { class: "muted small ellipsis" }, [a.label === S.provider[a.kind] ? a.identity : S.provider[a.kind], a.validated_at ? null : "not checked"].filter(Boolean).join(" · ")))))),
+          sel ? detail(sel) : null)
+        : h("p", { class: "muted" }, "No account connected yet."));
   }
 
-  void load();
-  return () => unlisten.forEach((u) => void u.then((f) => f()));
+  void api.listProviders().then((p) => { providers = p; });
+  if (params.get("relogin") && selected) {
+    const a = ctx.accounts.find((x) => x.id === selected);
+    if (a) void relogin(a);
+  }
+  render();
+  return {
+    update: () => {
+      const a = document.activeElement;
+      if (a && root.contains(a) && a.tagName === "INPUT") return;
+      render();
+    },
+    dispose: () => {
+      login.dispose();
+      checker.dispose();
+    },
+  };
 }

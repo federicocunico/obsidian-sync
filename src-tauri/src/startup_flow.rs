@@ -308,10 +308,12 @@ pub async fn prelaunch_and_open(app: AppHandle, core: Arc<AppCore>, vault: Strin
                 set_boot(&app, &core, Boot::Resident);
                 hide_main(&app);
             }
-            Ok(_) => {
-                // Not installed or not registered: the status view shows the guidance.
+            Ok(r) => {
+                // Not installed or not registered: the status view shows the guidance. The
+                // result travels with the event: asking the backend again would start another
+                // pre-launch sync.
                 set_boot(&app, &core, Boot::Resident);
-                let _ = app.emit("obsidian://guidance", ());
+                let _ = app.emit("obsidian://guidance", r);
             }
             Err(e) => {
                 log::error!("{e}");

@@ -116,3 +116,47 @@ pub fn run() {
             }
         });
 }
+
+#[cfg(test)]
+mod tests {
+    /// Every registered command is allowed for the window, and nothing else.
+    #[test]
+    fn permission_set_matches_commands() {
+        let lib = include_str!("lib.rs");
+        let mut cmds: Vec<String> = lib
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("commands::"))
+            .map(|c| format!("allow-{}", c.trim_end_matches(',').replace('_', "-")))
+            .collect();
+        cmds.sort();
+        let toml = include_str!("../permissions/app-commands.toml");
+        let mut allowed: Vec<String> = toml
+            .split('"')
+            .filter(|s| s.starts_with("allow-"))
+            .map(String::from)
+            .collect();
+        allowed.sort();
+        assert!(!cmds.is_empty());
+        assert_eq!(cmds, allowed);
+    }
+
+    #[test]
+    fn build_manifest_matches_commands() {
+        let lib = include_str!("lib.rs");
+        let mut cmds: Vec<&str> = lib
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("commands::"))
+            .map(|c| c.trim_end_matches(','))
+            .collect();
+        cmds.sort();
+        let build = include_str!("../build.rs");
+        let list = build.split("];").next().unwrap();
+        let mut manifest: Vec<&str> = list
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix('"'))
+            .map(|c| c.trim_end_matches("\","))
+            .collect();
+        manifest.sort();
+        assert_eq!(cmds, manifest);
+    }
+}

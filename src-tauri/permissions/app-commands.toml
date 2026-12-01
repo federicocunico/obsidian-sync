@@ -1,5 +1,6 @@
-# Every launcher IPC command, and nothing else (design D13).
+# Every Obsidian Manager IPC command, and nothing else. Kept equal to the invoke handler list
+# in src/lib.rs by the `permission_set_matches_commands` test.
 [[set]]
 identifier = "app-commands"
-description = "All commands of the launcher UI."
-permissions = ["allow-add-sa-profile","allow-bind-profile","allow-cancel-oauth","allow-check-vault","allow-confirm-deletions","allow-delete-profile","allow-finish-onboarding","allow-get-config","allow-get-status","allow-hide-window","allow-list-profiles","allow-list-runs","allow-open-external","allow-open-update","allow-open-log-dir","allow-open-obsidian","allow-pick-folder","allow-pick-key-file","allow-prelaunch-action","allow-preview-resync","allow-quit-app","allow-read-run-log","allow-rename-profile","allow-route-ready","allow-run-resync","allow-save-settings","allow-set-profile-target","allow-set-vault","allow-start-oauth","allow-sync-now","allow-validate-profile"]
+description = "All commands of the Obsidian Manager UI."
+permissions = ["allow-add-mega-profile","allow-add-sa-profile","allow-add-vault","allow-cancel-oauth","allow-check-local-folder","allow-confirm-deletions","allow-delete-profile","allow-drop-files","allow-finish-onboarding","allow-get-config","allow-get-status","allow-hide-window","allow-list-profiles","allow-list-providers","allow-list-remote","allow-list-runs","allow-open-external","allow-open-log-dir","allow-open-update","allow-open-vault","allow-pick-folder","allow-pick-key-file","allow-prelaunch-action","allow-preview-resync","allow-propose-local-folder","allow-quit-app","allow-read-run-log","allow-remove-vault","allow-rename-profile","allow-route-ready","allow-run-resync","allow-save-vault-settings","allow-set-account-root","allow-show-vault-folder","allow-start-oauth","allow-sync-all","allow-sync-now","allow-validate-profile"]

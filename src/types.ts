@@ -6,11 +6,14 @@ export type Outcome =
 
 export type PauseReason = "needs_resync" | "safety_stop" | "auth_error" | "config_error" | "baseline_changed";
 export type Phase = "starting" | "listing" | "transferring" | "finalizing";
-export type ProfileKind = "drive_service_account" | "drive_oauth" | "dropbox_oauth";
+export type ProfileKind = "drive_service_account" | "drive_oauth" | "dropbox_oauth" | "onedrive_personal" | "mega";
 
 export interface MatchedCause { rule_id: string; outcome: Outcome; cause: string; fixes: string[]; excerpt: string }
 export interface Conflict { path: string; copies: string[] }
-export interface Hazard { path: string; kind: string; hint: string; original?: string; with?: string; chars?: string; name?: string }
+export interface Hazard {
+  path: string; kind: string; hint: string; original?: string; with?: string; chars?: string; name?: string;
+  size?: number; limit?: number;
+}
 export interface DirectionCounts { copies: number; deletes: number; names: string[] }
 export interface Preview { uploads: DirectionCounts; downloads: DirectionCounts; unchanged: number; local_files: number; both_sides_non_empty: boolean }
 export interface BlockedDeletions { side: string; count: number; total: number }
@@ -23,40 +26,54 @@ export interface RunSummary {
 }
 
 export interface Progress {
-  job: string; phase: Phase; bytes: number; total_bytes: number; transfers: number;
+  job: string; vault: string | null; phase: Phase; bytes: number; total_bytes: number; transfers: number;
   total_transfers: number; current_file: string | null;
 }
 
-export interface CoordStatus {
-  running: string | null; progress: Progress | null; paused: PauseReason | null; last: RunSummary | null;
-  initialized: boolean; obsidian_running: boolean; consecutive_transient: number;
-  final_retry_pending: boolean; quitting: boolean; engine_error: string | null; next_periodic_at: string | null;
+export interface VaultStatus {
+  id: string; paused: PauseReason | null; last: RunSummary | null; initialized: boolean;
+  consecutive_transient: number; final_retry_pending: boolean; queued: boolean; next_periodic_at: string | null;
 }
 
-export type WizardStep = "vault" | "account" | "interval" | "initial_resync";
-export type BootDecision = { kind: "onboarding"; step: WizardStep; notice: string | null } | { kind: "launch" };
+export interface CoordStatus {
+  running: string | null; running_vault: string | null; progress: Progress | null; obsidian_running: boolean;
+  quitting: boolean; engine_error: string | null; vaults: VaultStatus[];
+}
+
+export type WizardStep = "account" | "choose_vault" | "initial_resync";
+export type BootDecision =
+  | { kind: "onboarding"; step: WizardStep; vault: string | null; notice: string | null }
+  | { kind: "launch"; vault: string; needs_resync: string[] };
 export type Boot =
-  | { stage: "starting" } | { stage: "onboarding"; decision: BootDecision } | { stage: "syncing" }
-  | { stage: "decision"; summary: RunSummary } | { stage: "launching" } | { stage: "resident" };
+  | { stage: "starting" } | { stage: "onboarding"; decision: BootDecision } | { stage: "syncing"; vault: string }
+  | { stage: "decision"; vault: string; summary: RunSummary } | { stage: "launching" } | { stage: "resident" };
+
+export interface UpdateInfo { version: string; page_url: string; download_url: string | null; asset_name: string | null }
 
 export interface StatusDto {
   coord: CoordStatus | null; boot: Boot; app_version: string; engine_version: string | null;
-  engine_error: string | null; update_available: UpdateInfo | null; bound_label: string | null;
+  engine_error: string | null; update_available: UpdateInfo | null;
 }
 
-export interface UpdateInfo { version: string; page_url: string; download_url: string | null; asset_name: string | null }
 export interface RemoteTarget { folder_id: string | null; path: string }
 export interface Profile {
   id: string; label: string; kind: ProfileKind; client_email: string | null; shared_drive_id: string | null;
-  custom_client: boolean; identity: string | null; target: RemoteTarget | null; validated_at: string | null;
+  custom_client: boolean; identity: string | null; root: RemoteTarget; drive_id: string | null;
+  app_client: boolean; validated_at: string | null;
 }
-export interface Config {
-  schema_version: number;
-  vault: { path: string; profile_id: string; remote_target: RemoteTarget } | null;
-  sync: { interval_min: number; extra_excludes: string[] };
-  profiles: Profile[];
+/** An account with the names of the vaults that use it. */
+export interface Account extends Profile { vaults: string[] }
+
+export interface Vault {
+  id: string; name: string; account_id: string; remote_path: string; local_path: string;
+  interval_min: number; extra_excludes: string[];
 }
-export interface ProfilesDto { profiles: Profile[]; bound: string | null; pending_vault: string | null }
+export interface Config { schema_version: number; accounts: Profile[]; vaults: Vault[]; last_used_vault: string | null }
+
+export interface ProviderDto { kind: ProfileKind; name: string; tier: "main" | "advanced" | "experimental"; one_click: boolean; warning: string | null }
+export interface RemoteEntry { name: string; path: string; is_dir: boolean; is_vault: boolean; size: number | null; modified: string | null }
+export interface LocalCheck { path: string; will_create: boolean; warning: string | null }
+export interface DropProgress { vault_id: string; file: string; copied: number; total: number }
 
 export type Step = "config" | "connect" | "target" | "quota" | "write_probe";
 export type StepStatus = "running" | "passed" | "warning" | "not_reported" | "failed" | "not_run";
@@ -70,7 +87,6 @@ export interface ValidationReport {
   can_create_folder: boolean; diag_file: string | null; validated_at: string | null;
 }
 
-export interface VaultCheck { path: string; has_obsidian_dir: boolean; warning: string | null }
 export interface SaveResult { resync_required: boolean }
 export interface PreviewDto { summary: RunSummary; preview: Preview }
 export type Registration = "registered" | "not_registered" | "unknown";

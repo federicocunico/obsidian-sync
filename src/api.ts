@@ -1,46 +1,63 @@
-// Typed wrappers for every IPC command and event (design D13).
+// Typed wrappers for every IPC command and event.
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
-  Config, CoordStatus, OauthState, OpenResult, PreviewDto, Profile, ProfileKind, ProfilesDto, Progress,
-  RemoteTarget, RunSummary, SaveResult, StatusDto, StepResult, UpdateInfo, ValidationReport, VaultCheck, Boot,
+  Account, Boot, Config, CoordStatus, DropProgress, LocalCheck, OauthState, OpenResult, PreviewDto, Profile,
+  ProfileKind, Progress, ProviderDto, RemoteEntry, RemoteTarget, RunSummary, SaveResult, StatusDto, StepResult,
+  UpdateInfo, ValidationReport, Vault,
 } from "./types";
+
+export interface VaultSettingsInput { name?: string; local_path?: string; interval_min?: number; extra_excludes?: string[] }
+export interface AddVaultInput { account_id: string; remote_path: string; name: string; local_path: string; create: boolean }
 
 export const api = {
   getStatus: () => invoke<StatusDto>("get_status"),
   getConfig: () => invoke<Config>("get_config"),
-  checkVault: (path: string) => invoke<VaultCheck>("check_vault", { path }),
-  setVault: (path: string, intervalMin: number) => invoke<VaultCheck>("set_vault", { path, intervalMin }),
-  saveSettings: (input: { vault_path?: string; interval_min?: number; extra_excludes?: string[] }) =>
-    invoke<SaveResult>("save_settings", { input }),
-  listProfiles: () => invoke<ProfilesDto>("list_profiles"),
+  // vault library
+  proposeLocalFolder: (name: string) => invoke<string>("propose_local_folder", { name }),
+  checkLocalFolder: (path: string, vaultId: string | null) => invoke<LocalCheck>("check_local_folder", { path, vaultId }),
+  addVault: (input: AddVaultInput) => invoke<Vault>("add_vault", { input }),
+  removeVault: (vaultId: string) => invoke<void>("remove_vault", { vaultId }),
+  saveVaultSettings: (vaultId: string, input: VaultSettingsInput) => invoke<SaveResult>("save_vault_settings", { vaultId, input }),
+  // accounts
+  listProviders: () => invoke<ProviderDto[]>("list_providers"),
+  listProfiles: () => invoke<Account[]>("list_profiles"),
   addSaProfile: (label: string, keyPath: string, folderRef: string, sharedDriveId: string | null) =>
     invoke<Profile>("add_sa_profile", { label, keyPath, folderRef, sharedDriveId }),
+  addMegaProfile: (label: string, email: string, password: string, profileId: string | null) =>
+    invoke<Profile>("add_mega_profile", { label, email, password, profileId }),
   startOauth: (input: { kind: ProfileKind; label: string; client_id?: string; client_secret?: string; profile_id?: string }) =>
     invoke<Profile>("start_oauth", { input }),
   cancelOauth: () => invoke<void>("cancel_oauth"),
   deleteProfile: (id: string) => invoke<void>("delete_profile", { id }),
   renameProfile: (id: string, label: string) => invoke<void>("rename_profile", { id, label }),
-  setProfileTarget: (id: string, input: string, asFolderRef: boolean) =>
-    invoke<RemoteTarget>("set_profile_target", { id, input, asFolderRef }),
-  bindProfile: (id: string) => invoke<SaveResult>("bind_profile", { id }),
+  setAccountRoot: (id: string, input: string, asFolderRef: boolean) =>
+    invoke<RemoteTarget>("set_account_root", { id, input, asFolderRef }),
   validateProfile: (id: string, createMissing: boolean) =>
     invoke<ValidationReport>("validate_profile", { id, createMissing }),
-  previewResync: () => invoke<PreviewDto>("preview_resync"),
-  runResync: () => invoke<RunSummary>("run_resync"),
-  confirmDeletions: () => invoke<RunSummary>("confirm_deletions"),
-  syncNow: () => invoke<RunSummary>("sync_now"),
-  openObsidian: () => invoke<OpenResult>("open_obsidian"),
+  // browser
+  listRemote: (accountId: string, path: string | null) => invoke<RemoteEntry[]>("list_remote", { accountId, path }),
+  dropFiles: (vaultId: string, files: string[], subfolder: string | null) =>
+    invoke<string[]>("drop_files", { vaultId, files, subfolder }),
+  // sync
+  previewResync: (vaultId: string) => invoke<PreviewDto>("preview_resync", { vaultId }),
+  runResync: (vaultId: string) => invoke<RunSummary>("run_resync", { vaultId }),
+  confirmDeletions: (vaultId: string) => invoke<RunSummary>("confirm_deletions", { vaultId }),
+  syncNow: (vaultId: string) => invoke<RunSummary>("sync_now", { vaultId }),
+  syncAll: () => invoke<void>("sync_all"),
+  openVault: (vaultId: string) => invoke<OpenResult | null>("open_vault", { vaultId }),
+  showVaultFolder: (vaultId: string) => invoke<void>("show_vault_folder", { vaultId }),
+  // logs and app
   listRuns: () => invoke<RunSummary[]>("list_runs"),
   readRunLog: (file: string) => invoke<string>("read_run_log", { file }),
   openLogDir: () => invoke<void>("open_log_dir"),
   pickFolder: () => invoke<string | null>("pick_folder"),
   pickKeyFile: () => invoke<string | null>("pick_key_file"),
   openUpdate: () => invoke<void>("open_update"),
-  openExternal: (which: "obsidian_download" | "readme_accounts" | "readme_install") =>
+  openExternal: (which: "obsidian_download" | "readme_accounts" | "readme_install" | "privacy") =>
     invoke<void>("open_external", { which }),
-  prelaunchAction: (action: "retry" | "open_anyway") => invoke<void>("prelaunch_action", { action }),
-  finishOnboarding: () => invoke<OpenResult>("finish_onboarding"),
+  prelaunchAction: (action: "retry" | "open_anyway", vaultId: string) => invoke<void>("prelaunch_action", { action, vaultId }),
+  finishOnboarding: (vaultId: string) => invoke<OpenResult>("finish_onboarding", { vaultId }),
   quitApp: () => invoke<void>("quit_app"),
   hideWindow: () => invoke<void>("hide_window"),
   routeReady: () => invoke<string | null>("route_ready"),
@@ -53,9 +70,12 @@ export const events = {
   oauth: (f: (s: OauthState) => void) => listen<OauthState>("oauth://state", (e) => f(e.payload)),
   boot: (f: (b: Boot) => void) => listen<Boot>("boot://changed", (e) => f(e.payload)),
   navigate: (f: (route: string) => void) => listen<string>("ui://navigate", (e) => f(e.payload)),
-  runFinished: (f: (s: RunSummary) => void) => listen<RunSummary>("run://finished", (e) => f(e.payload)),
-  guidance: (f: () => void) => listen<null>("obsidian://guidance", () => f()),
+  runFinished: (f: (vault: string | null, s: RunSummary) => void) =>
+    listen<[string | null, RunSummary]>("run://finished", (e) => f(e.payload[0], e.payload[1])),
+  guidance: (f: (r: OpenResult) => void) => listen<OpenResult>("obsidian://guidance", (e) => f(e.payload)),
   updateAvailable: (f: (u: UpdateInfo) => void) => listen<UpdateInfo>("update://available", (e) => f(e.payload)),
+  dropProgress: (f: (p: DropProgress) => void) => listen<DropProgress>("drop://progress", (e) => f(e.payload)),
+  profilesChanged: (f: () => void) => listen<null>("profiles://changed", () => f()),
 };
 
 export type { UnlistenFn };

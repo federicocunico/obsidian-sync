@@ -1,0 +1,208 @@
+// Vault settings and per-vault recovery (approved mockup "5 · Vault settings & recovery";
+// tray-ui spec: settings window, recovery). Only that vault is paused or resynced.
+import { api, errText } from "../api";
+import { banner, button, clear, h } from "../dom";
+import { needsRecovery, outcomeLabel, parseExcludes, parseInterval, progressFraction, progressText, providerLine } from "../format";
+import type { View } from "../main";
+import { accountById, ctx, go, vaultById } from "../state";
+import { S } from "../strings";
+import type { PreviewDto, Vault } from "../types";
+
+export function vaultView(root: HTMLElement, params: URLSearchParams): View {
+  const id = params.get("vault") ?? "";
+  let preview: PreviewDto | null = null;
+  let busy = false;
+  let error: string | null = null;
+  let note: string | null = null;
+  let formError: string | null = null;
+  // Form state survives re-renders from status events.
+  let form: { interval: string; excludes: string; local: string } | null = null;
+
+  async function act(f: () => Promise<void>) {
+    busy = true;
+    error = null;
+    render();
+    try {
+      await f();
+    } catch (e) {
+      error = errText(e);
+    } finally {
+      busy = false;
+      ctx.config = await api.getConfig();
+      ctx.status = await api.getStatus();
+      render();
+    }
+  }
+
+  function resyncFlow(v: Vault, label: string): (Node | null)[] {
+    const p = preview?.summary.outcome === "Success" ? preview.preview : null;
+    if (!preview) return [button(label, () => act(async () => { preview = await api.previewResync(v.id); }), "primary", busy)];
+    if (!p) return [banner("error", outcomeLabel[preview.summary.outcome], preview.summary.cause ? ` — ${preview.summary.cause.cause}` : "")];
+    return [
+      h("div", { class: "stats" },
+        stat(p.downloads.copies, "to download"), stat(p.uploads.copies, "to upload"), stat(p.unchanged, "already in sync")),
+      p.both_sides_non_empty ? h("p", { class: "small" }, "Files that differ keep the newer copy. Nothing is deleted.") : null,
+      h("div", { class: "row" },
+        button("Run resync", () => act(async () => {
+          const s = await api.runResync(v.id);
+          note = s.outcome === "Success" ? "Resync completed. Automatic sync resumed." : `${outcomeLabel[s.outcome]}${s.cause ? ` — ${s.cause.cause}` : ""}`;
+          preview = null;
+        }), "primary", busy),
+        button("Cancel", () => { preview = null; render(); }, "", busy)),
+    ];
+  }
+
+  function stat(n: number, label: string): HTMLElement {
+    return h("div", { class: "stat" }, h("span", { class: "num" }, String(n)), h("span", { class: "muted small" }, label));
+  }
+
+  function option(title: string, text: string, action: Node | (Node | null)[]): HTMLElement {
+    return h("div", { class: "option" },
+      h("div", { class: "grow" }, h("p", { class: "strong" }, title), h("p", { class: "muted small" }, text)),
+      ...(Array.isArray(action) ? action : [action]));
+  }
+
+  function recovery(v: Vault): HTMLElement | null {
+    const vs = ctx.status.coord?.vaults.find((x) => x.id === v.id);
+    if (!vs) return null;
+    const last = vs.last;
+    const paused = vs.paused;
+    const provider = S.provider[accountById(v.account_id)?.kind ?? "dropbox_oauth"];
+    const viewLog = last ? h("a", { href: `#/logs?file=${encodeURIComponent(last.log_file)}` }, "View the log") : null;
+    if (!vs.initialized && !paused) {
+      return h("section", { class: "recovery" },
+        h("h2", {}, "First sync not completed"),
+        h("p", {}, "This vault has not been synced yet. Preview the first sync, then run it."),
+        ...resyncFlow(v, "Preview first sync"), viewLog);
+    }
+    if ((!last || !needsRecovery(last.outcome)) && !paused) return null;
+    const head = (title: string, text: string | Node) => [h("h2", {}, title), h("p", {}, text, " ", h("strong", {}, "Your other vaults keep syncing."))];
+    if (last?.outcome === "SafetyStop" || paused === "safety_stop") {
+      const b = last?.blocked;
+      return h("section", { class: "recovery" },
+        ...head("Sync paused: safety stop", b
+          ? b.side === "local"
+            ? `${b.count} of ${b.total} files are missing on this computer, so the sync stopped before deleting them on ${provider}. Nothing was deleted.`
+            : `${b.count} of ${b.total} files are missing on ${provider}, so the sync stopped before deleting them on this computer. Nothing was deleted.`
+          : "Too many files would have been deleted, so the sync stopped. Nothing was deleted."),
+        option(b?.side === "remote" ? "Restore from this computer" : `Restore from ${provider}`,
+          b?.side === "remote" ? `Upload the missing files to ${provider} again.` : "Download the missing files again. Recommended if you didn’t mean to delete them.",
+          resyncFlow(v, "Preview restore")),
+        option("I deleted them on purpose", `Delete the same ${b ? `${b.count} ` : ""}files ${b?.side === "remote" ? "on this computer" : `on ${provider}`} too. You will be asked to confirm.`,
+          button("Confirm deletions…", () => {
+            if (confirm(`Really delete ${b ? b.count : "these"} files on the other side? Obsidian Manager cannot undo this.`)) {
+              void act(async () => {
+                const s = await api.confirmDeletions(v.id);
+                note = outcomeLabel[s.outcome];
+              });
+            }
+          }, "danger", busy)),
+        viewLog);
+    }
+    if (last?.outcome === "AuthError" || paused === "auth_error") {
+      const acc = accountById(v.account_id);
+      return h("section", { class: "recovery" },
+        ...head("Sync paused: login required", last?.cause?.cause ?? "The account is no longer authorized."),
+        last?.cause?.fixes.length ? h("ul", {}, last.cause.fixes.map((f) => h("li", {}, f))) : null,
+        h("div", { class: "row" },
+          button("Log in again", () => go(`#/accounts?account=${acc?.id ?? ""}&relogin=1`), "primary"), viewLog));
+    }
+    if (paused === "baseline_changed" || paused === "needs_resync" || last?.outcome === "NeedsResync") {
+      return h("section", { class: "recovery" },
+        ...head(paused === "baseline_changed" ? "Settings changed: quick resync needed" : "Resync required",
+          paused === "baseline_changed" ? "The local folder or the excluded files changed. Preview a resync to continue syncing this vault." : last?.cause?.cause ?? S.pause.needs_resync),
+        ...resyncFlow(v, "Preview resync"), viewLog);
+    }
+    return h("section", { class: "recovery" },
+      ...head(outcomeLabel[last?.outcome ?? "ConfigError"], last?.cause?.cause ?? (paused ? S.pause[paused] : "")),
+      last?.cause?.fixes.length ? h("ul", {}, last.cause.fixes.map((f) => h("li", {}, f))) : null,
+      h("div", { class: "row" }, ...resyncFlow(v, "Preview resync"), viewLog));
+  }
+
+  function settings(v: Vault): HTMLElement {
+    form ??= { interval: String(v.interval_min), excludes: v.extra_excludes.join("\n"), local: v.local_path };
+    const f = form;
+    const interval = h("input", { type: "number", id: "vs-interval", min: "1", max: "120", value: f.interval, oninput: (e: Event) => { f.interval = (e.target as HTMLInputElement).value; } });
+    const ex = h("textarea", { id: "vs-ex", rows: "3", oninput: (e: Event) => { f.excludes = (e.target as HTMLTextAreaElement).value; } }, f.excludes);
+    const provider = S.provider[accountById(v.account_id)?.kind ?? "dropbox_oauth"];
+    return h("section", { class: "settings card" },
+      h("h2", {}, "Settings"),
+      h("label", { for: "vs-interval", class: "field-label" }, "Sync every"),
+      h("div", { class: "row nowrap" }, interval, h("span", { class: "small" }, "minutes while Obsidian is open")),
+      h("label", { for: "vs-ex", class: "field-label" }, "Don’t sync these files"),
+      ex,
+      h("p", { class: "muted small" }, "Always skipped: workspace files, .trash, .DS_Store, Thumbs.db. Changing this list asks for a quick resync of this vault."),
+      h("span", { class: "field-label" }, "On this computer"),
+      h("div", { class: "row nowrap" }, h("code", { class: "grow path" }, f.local),
+        button("Move…", async () => {
+          const p = await api.pickFolder();
+          if (p) {
+            f.local = p;
+            render();
+          }
+        })),
+      formError ? h("p", { class: "field-error small" }, formError) : null,
+      h("div", { class: "row between divider" },
+        button("Remove from library", () => {
+          if (confirm(`Remove “${v.name}” from the library? Files stay on this computer and on ${provider}.`)) {
+            void act(async () => {
+              await api.removeVault(v.id);
+              go("#/library");
+            });
+          }
+        }, "danger-link", busy),
+        button("Save", () => {
+          const iv = parseInterval(f.interval);
+          if (!iv.ok) {
+            formError = iv.error;
+            render();
+            return;
+          }
+          formError = null;
+          void act(async () => {
+            const r = await api.saveVaultSettings(v.id, {
+              interval_min: iv.value,
+              extra_excludes: parseExcludes(f.excludes),
+              local_path: f.local !== v.local_path ? f.local : undefined,
+            });
+            form = null;
+            note = r.resync_required ? "Saved. Automatic sync of this vault is paused until the quick resync below." : "Saved.";
+          });
+        }, "primary", busy)),
+      h("p", { class: "muted small" }, `Removing only stops syncing — files stay on this computer and on ${provider}.`));
+  }
+
+  function render() {
+    const v = vaultById(id);
+    if (!v) {
+      clear(root, h("a", { href: "#/library", class: "back" }, "← Vaults"), h("p", {}, "This vault is no longer in the library."));
+      return;
+    }
+    const acc = accountById(v.account_id);
+    const running = ctx.status.coord?.running_vault === v.id;
+    const pr = ctx.progress.get(v.id);
+    clear(root,
+      h("a", { href: "#/library", class: "back" }, "← Vaults"),
+      h("div", { class: "page-head" },
+        h("div", { class: "grow" },
+          h("h1", {}, v.name),
+          h("p", { class: "muted" }, `${providerLine(acc)} · /${v.remote_path} ⇄ ${v.local_path}`)),
+        button("Open in Obsidian", () => act(async () => { await api.openVault(v.id); }), "primary", busy)),
+      running ? h("div", { class: "card-progress" },
+        h("div", { class: "bar" }, h("div", { style: `width:${Math.round(((pr && progressFraction(pr)) ?? 0.05) * 100)}%` })),
+        h("p", { class: "muted small" }, pr ? progressText(pr) : "Syncing…")) : null,
+      note ? banner("info", note) : null,
+      error ? banner("error", error) : null,
+      h("div", { class: "two-col" }, recovery(v), settings(v)));
+  }
+
+  render();
+  // Status events must not steal focus from a field being edited.
+  return {
+    update: () => {
+      const a = document.activeElement;
+      if (a && root.contains(a) && (a.tagName === "INPUT" || a.tagName === "TEXTAREA")) return;
+      render();
+    },
+  };
+}
