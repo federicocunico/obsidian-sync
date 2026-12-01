@@ -21,6 +21,7 @@ else
 endif
 
 TAURI := npx tauri
+INSTALLERS := installers
 
 .PHONY: help setup deps rclone dev build installer check check-rust check-frontend test \
         fmt clean ci-status ci-watch ci-logs release-status release
@@ -53,11 +54,13 @@ build: setup ## Release build of the app for the local platform, no installer
 	$(TAURI) build --target $(TARGET) --no-bundle
 	@echo "Binary in src-tauri/target/$(TARGET)/release/"
 
-installer: setup ## Installers for the local platform (macOS: .app + .dmg, Windows: .exe + .msi)
+installer: setup ## Installers for the local platform, copied to installers/ (macOS: .dmg, Windows: .exe + .msi)
 	@test -n "$(BUNDLES)" || { echo "No installer for $(TARGET): releases are macOS arm64 and Windows x64 only."; exit 1; }
+	rm -rf $(BUNDLE)
 	$(TAURI) build --target $(TARGET) --bundles $(BUNDLES)
-	@echo "Installers:"
-	@find $(BUNDLE) -maxdepth 2 \( -name '*.dmg' -o -name '*.app' -o -name '*.exe' -o -name '*.msi' \) -print
+	@mkdir -p $(INSTALLERS)
+	@find $(BUNDLE) -maxdepth 2 -type f \( -name '*.dmg' -o -name '*.exe' -o -name '*.msi' \) -exec cp {} $(INSTALLERS)/ \;
+	@echo "Installers in $(INSTALLERS)/:"; ls -1 $(INSTALLERS)
 
 # ---------------------------------------------------------------- checks (same as CI)
 
@@ -81,8 +84,8 @@ test: setup ## Rust and frontend tests only
 fmt: ## Format Rust code
 	cd src-tauri && cargo fmt
 
-clean: ## Remove build outputs (keeps node_modules and rclone)
-	rm -rf dist src-tauri/target
+clean: ## Remove build outputs and installers/ (keeps node_modules and rclone)
+	rm -rf dist src-tauri/target $(INSTALLERS)
 
 # ---------------------------------------------------------------- GitHub
 
