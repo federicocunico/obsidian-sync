@@ -16,6 +16,10 @@ use super::classify::{Outcome, Preview, RunSummary};
 use crate::accounts::validate::ValidationReport;
 use crate::config::{PauseReason, State};
 
+/// Periodic sync of every vault while Obsidian is closed, so the local copy keeps up with
+/// changes made on other computers.
+pub const IDLE_INTERVAL: Duration = Duration::from_secs(30 * 60);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SyncKind {
     PreLaunch,
@@ -805,18 +809,20 @@ impl<E: Executor, C: Clock> Inner<E, C> {
         self.refresh_initialized(id);
     }
 
-    /// Next periodic deadline of a vault: its interval after the end of its last run, while
-    /// Obsidian runs (or its failed final sync awaits retry) and it is not paused.
+    /// Next periodic deadline of a vault, unless it is paused: its interval after the end of its
+    /// last run while Obsidian runs (or its failed final sync awaits retry), `IDLE_INTERVAL`
+    /// while Obsidian is closed, so the local copy keeps up with other computers.
     fn next_deadline(&self, id: &str) -> Option<SystemTime> {
         let rt = self.vaults.get(id)?;
-        if !(self.obsidian_running || rt.final_retry_pending)
-            || rt.state.paused.is_some()
-            || !rt.initialized
-            || self.quitting
-        {
+        if rt.state.paused.is_some() || !rt.initialized || self.quitting {
             return None;
         }
-        Some(rt.last_run_end? + (self.hooks.interval)(id))
+        let every = if self.obsidian_running || rt.final_retry_pending {
+            (self.hooks.interval)(id)
+        } else {
+            IDLE_INTERVAL
+        };
+        Some(rt.last_run_end? + every)
     }
 
     fn on_tick(&mut self, done: &mpsc::UnboundedSender<Done>) {
@@ -827,10 +833,10 @@ impl<E: Executor, C: Clock> Inner<E, C> {
                 let Some(rt) = self.vaults.get(&id) else {
                     continue;
                 };
-                (self.obsidian_running || rt.final_retry_pending) && rt.last_run_end.is_none()
+                rt.last_run_end.is_none()
             };
             if eligible {
-                // First run after Obsidian appears counts from now.
+                // No run yet in this session: the first periodic run counts from now.
                 if let Some(rt) = self.vaults.get_mut(&id) {
                     rt.last_run_end = Some(now);
                 }
@@ -1281,13 +1287,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn scheduler_interval_from_last_run_end_only_while_obsidian_runs() {
+    async fn scheduler_interval_from_last_run_end_idle_while_obsidian_is_closed() {
         let r = rig(true, initialized_state());
         r.h.request(sync("v", SyncKind::PreLaunch)).await;
         settle().await;
-        r.clock.advance(Duration::from_secs(3600));
+        // Obsidian closed: one sync every IDLE_INTERVAL.
+        r.clock.advance(IDLE_INTERVAL - Duration::from_secs(1));
         settle().await;
         assert_eq!(r.fake.log().len(), 2);
+        r.clock.advance(Duration::from_secs(1));
+        settle().await;
+        assert_eq!(r.fake.log().len(), 4, "{:?}", r.fake.log());
+        assert_eq!(r.fake.log()[2], "start periodic:v");
+        // Obsidian running: the vault's own interval, from the end of the last run.
         r.h.set_obsidian_running(true);
         settle().await;
         assert_eq!(r.fake.log().len(), 4, "{:?}", r.fake.log());
@@ -1334,9 +1346,13 @@ mod tests {
             ]
         );
         assert!(!r.h.status().vault("v").unwrap().final_retry_pending);
-        r.clock.advance(Duration::from_secs(3000));
+        // Retry done: back to the idle interval.
+        r.clock.advance(IDLE_INTERVAL - Duration::from_secs(1));
         settle().await;
         assert_eq!(r.fake.log().len(), 4);
+        r.clock.advance(Duration::from_secs(1));
+        settle().await;
+        assert_eq!(r.fake.log()[4], "start periodic:v");
     }
 
     #[tokio::test]

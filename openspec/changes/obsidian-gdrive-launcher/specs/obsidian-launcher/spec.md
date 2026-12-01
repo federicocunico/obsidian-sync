@@ -41,17 +41,22 @@ The system SHALL open Obsidian through the `obsidian://open?path=<percent-encode
 - **THEN** the URI used is `obsidian://open?path=C%3A%5CUsers%5Cme%5CVault`
 
 ### Requirement: Obsidian installation and vault registration check
-Before opening Obsidian, the system SHALL verify that the `obsidian://` handler is available. It SHALL also verify, without modifying any Obsidian file, that the vault path is registered in Obsidian's vault list. If either check fails, it SHALL show guidance instead of failing silently.
+Before opening Obsidian, the system SHALL verify that the `obsidian://` handler is available. It SHALL also verify that the vault path is registered in Obsidian's vault list (`obsidian.json`), because `obsidian://open?path=` cannot open an unlisted folder. While Obsidian is not running, the system SHALL register the vault itself, keeping every other entry and a backup of the previous file; it SHALL NOT write the file while Obsidian runs. If either check fails, it SHALL show guidance instead of failing silently.
 
 #### Scenario: Obsidian not installed
 - **GIVEN** Obsidian is not installed
 - **WHEN** the launcher tries to open it
 - **THEN** a message explains that Obsidian is required and offers a link to obsidian.md, and syncing continues to work
 
-#### Scenario: Vault not yet registered in Obsidian
-- **GIVEN** Obsidian is installed but has never opened this vault folder
+#### Scenario: Vault not yet registered, Obsidian closed
+- **GIVEN** Obsidian is installed and closed, and has never opened this vault folder
 - **WHEN** the launcher tries to open it
-- **THEN** the user is told to use "Open folder as vault" in Obsidian once for this path, the path is offered for copying, and Obsidian is opened
+- **THEN** the vault is added to `obsidian.json` (the previous file kept as `obsidian.json.bak`) and Obsidian opens on it
+
+#### Scenario: Vault not yet registered, Obsidian running
+- **GIVEN** Obsidian is running and has never opened this vault folder
+- **WHEN** the launcher tries to open it
+- **THEN** no `obsidian://` link is sent (it would fail), and the user is told to quit Obsidian and retry, or to use "Open folder as vault" for this path, which is offered for copying
 
 ### Requirement: Obsidian process monitoring
 While the launcher runs, the system SHALL detect whether the Obsidian desktop application is running by polling the OS process list at most every 5 seconds, matching only Obsidian's main executable. Obsidian is considered closed only after two consecutive polls find it absent.
@@ -66,8 +71,8 @@ While the launcher runs, the system SHALL detect whether the Obsidian desktop ap
 - **WHEN** monitoring continues
 - **THEN** no final sync is triggered by that gap
 
-### Requirement: Periodic sync while Obsidian is open
-While Obsidian is running and automatic syncing is not paused, the system SHALL request a sync every configured interval, counted from the end of the previous run. Periodic syncing SHALL stop while Obsidian is not running.
+### Requirement: Periodic sync
+While automatic syncing is not paused, the system SHALL request a sync of each vault every configured interval while Obsidian is running, and every 30 minutes while it is not, counted from the end of the previous run.
 
 #### Scenario: Interval elapses
 - **GIVEN** Obsidian is running, the interval is 5 minutes, and the last sync ended at 10:00
@@ -75,9 +80,11 @@ While Obsidian is running and automatic syncing is not paused, the system SHALL 
 - **THEN** a sync is requested
 
 #### Scenario: Obsidian not running
-- **GIVEN** Obsidian has been closed and the final sync completed
-- **WHEN** further intervals elapse
-- **THEN** no periodic sync is requested until Obsidian runs again or the user clicks "Sync now"
+- **GIVEN** Obsidian has been closed and the final sync ended at 10:00
+- **WHEN** the clock reaches 10:05
+- **THEN** no sync is requested
+- **WHEN** the clock reaches 10:30
+- **THEN** a sync is requested, so the local copy picks up changes made on other computers
 
 ### Requirement: Final sync on Obsidian exit
 When Obsidian transitions from running to closed, the system SHALL run a final sync to push the latest changes and notify the user only if it fails. The launcher SHALL stay in the tray afterwards.

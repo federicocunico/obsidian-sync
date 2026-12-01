@@ -13,8 +13,9 @@ on Apple Silicon (M1 and later). Intel Macs are not supported.
   create a new one, or turn a folder into a vault.
 - **Open in Obsidian:** the vault is downloaded to a local folder (default
   `Documents/Obsidian/<vault name>`), then Obsidian opens on it.
-- **Keep it synced:** before Obsidian opens, every few minutes while it runs, and once more when
-  you quit it. Each vault has its own interval and excluded files.
+- **Keep it synced:** before Obsidian opens, every few minutes while it runs, once more when you
+  quit it, and every 30 minutes while it is closed. Each vault has its own interval (while
+  Obsidian runs) and excluded files.
 - **Drop files onto a vault** (any size up to the provider's limit) to copy them in; they upload
   with the next sync.
 
@@ -91,10 +92,12 @@ uninstall Obsidian GDrive Launcher.
 - **Vaults:** a folder that contains `.obsidian/` is a vault. **Create vault here** turns a plain
   folder into a vault and keeps its files. **Remove from library** only stops syncing: the files
   stay on your computer and in the cloud.
-- **One-time step in Obsidian:** Obsidian Manager opens a vault through
-  `obsidian://open?path=…`, which works only for folders Obsidian already knows. If the app tells
-  you the vault is not registered, open Obsidian once, choose **Open folder as vault** and pick
-  the same folder. Obsidian Manager never edits Obsidian's own settings.
+- **New vaults in Obsidian:** Obsidian Manager opens a vault through
+  `obsidian://open?path=…`, which works only for folders Obsidian already knows. When Obsidian
+  is closed, the app adds the vault to Obsidian's vault list (`obsidian.json`, previous copy
+  kept as `obsidian.json.bak`). When Obsidian is running it cannot do that: quit Obsidian and
+  choose **Open in Obsidian** again, or in Obsidian choose **Open folder as vault** and pick the
+  same folder.
 - **What is not synced:** `.obsidian/workspace.json`, `.obsidian/workspace-mobile.json`, the
   vault's `.trash/`, `.DS_Store` and `Thumbs.db`. Add more patterns in the vault's settings
   (this asks for a quick resync of that vault).
