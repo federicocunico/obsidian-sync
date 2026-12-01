@@ -8,11 +8,12 @@ use crate::accounts::profiles;
 use crate::accounts::validate::ValidateContext;
 use crate::config::store::{self, AppPaths};
 use crate::config::{self, filters, rclone_conf, Config, ProfileKind, Vault};
+use crate::library;
 use crate::rclone::args;
 use crate::rclone::runner::{CancelHandle, Engine, RcloneRunner};
 use crate::startup::BootDecision;
-use crate::sync::coordinator::{CoordinatorHandle, ListArgs, Rejection, ValidateArgs};
-use crate::sync::engine::{ContextProvider, ListContext, SyncContext};
+use crate::sync::coordinator::{CoordinatorHandle, Job, ListArgs, Rejection, ValidateArgs};
+use crate::sync::engine::{ContextProvider, ListContext, SyncContext, TokenRefresh};
 use crate::sync::runs::RunLog;
 
 /// Where the launcher currently is in its startup flow (shown by the status window).
@@ -48,6 +49,9 @@ pub struct AppCore {
     pub update_available: Mutex<Option<crate::update_check::UpdateInfo>>,
     /// Route the window should show once it has loaded.
     pub pending_route: Mutex<Option<String>>,
+    /// Tests and debug end-to-end runs only (`OM_E2E_REMOTE_ROOT`): accounts become aliases
+    /// onto this local folder instead of real cloud remotes.
+    pub test_remote_root: Option<std::path::PathBuf>,
 }
 
 impl AppCore {
@@ -63,6 +67,11 @@ impl AppCore {
             oauth: Mutex::new(None),
             update_available: Mutex::new(None),
             pending_route: Mutex::new(None),
+            test_remote_root: if cfg!(debug_assertions) {
+                std::env::var_os("OM_E2E_REMOTE_ROOT").map(Into::into)
+            } else {
+                None
+            },
         }
     }
 
@@ -170,22 +179,91 @@ impl AppCore {
             })
             .await;
         res.map_err(|e| format!("Could not write the rclone configuration: {e}"))?;
-        // Debug builds only: end-to-end smoke tests point every account at a local folder.
-        #[cfg(debug_assertions)]
-        if std::env::var_os("OGL_E2E_LOCAL_REMOTE").is_some() {
+        // Tests and debug end-to-end runs: every account is an alias onto a local folder.
+        if let Some(root) = &self.test_remote_root {
             let text: String = self
                 .config
                 .read()
                 .unwrap()
                 .accounts
                 .iter()
-                .map(|p| format!("[{}]\ntype = local\n", p.section()))
+                .map(|p| {
+                    format!(
+                        "[{}]\ntype = alias\nremote = {}\n",
+                        p.section(),
+                        root.to_string_lossy()
+                    )
+                })
                 .collect();
             let _ = store::write_atomic(&self.paths.rclone_conf(), text.as_bytes());
         }
         if let Some(c) = self.coord.get() {
             c.config_changed();
         }
+        Ok(())
+    }
+
+    /// Run a short rclone command outside the queue (it still takes the engine lock).
+    pub async fn run_simple(&self, argv: Vec<String>) -> Result<(), String> {
+        let out = self
+            .runner
+            .run(crate::rclone::runner::RunSpec {
+                deadline: Some(std::time::Duration::from_secs(60)),
+                ..crate::rclone::runner::RunSpec::new(argv)
+            })
+            .await;
+        if out.exit_code() == Some(0) {
+            Ok(())
+        } else {
+            let c = crate::rclone::errors::match_lines(out.acc.errors.iter().map(String::as_str))
+                .unwrap_or_else(|| crate::rclone::errors::unrecognised(&out.acc.errors.join("\n")));
+            Err(c.cause)
+        }
+    }
+
+    /// Add a vault (open an existing remote vault, or create one). Remote writes stay under
+    /// the account's vault root (checked by `library::add_vault`).
+    pub async fn add_vault(&self, input: library::AddVaultInput) -> Result<Vault, String> {
+        let mut cfg = self.config();
+        let local = library::check_local_folder(&cfg, &input.local_path, None)?;
+        let vault = library::add_vault(
+            &mut cfg,
+            &input.account_id,
+            &input.remote_path,
+            &input.name,
+            &local,
+        )?;
+        let remote = |p: &str| remote_string(&vault.account_id, p);
+        if input.create {
+            self.run_simple(args::mkdir(&remote(&format!(
+                "{}/.obsidian",
+                vault.remote_path
+            ))))
+            .await?;
+        } else {
+            // bisync needs both sides to exist; opening never creates anything else remotely.
+            self.run_simple(args::mkdir(&remote(&vault.remote_path)))
+                .await?;
+        }
+        std::fs::create_dir_all(&vault.local_path)
+            .map_err(|e| format!("Could not create the local folder: {e}"))?;
+        if input.create {
+            let _ =
+                std::fs::create_dir_all(std::path::Path::new(&vault.local_path).join(".obsidian"));
+        }
+        self.persist(cfg, None).await?;
+        Ok(vault)
+    }
+
+    /// Forget a vault: its entry, state, workdir and filters file. No file is deleted.
+    pub async fn remove_vault(&self, vault_id: &str) -> Result<(), String> {
+        let mut cfg = self.config();
+        library::remove_vault(&mut cfg, vault_id)?;
+        self.persist(cfg, None).await?;
+        let _ = std::fs::remove_dir_all(self.paths.vault_dir(vault_id));
+        let filters = self.paths.vault_filters(vault_id);
+        let _ = std::fs::remove_file(crate::config::import::md5_path(&filters));
+        let _ = std::fs::remove_file(filters);
         Ok(())
     }
 
@@ -206,6 +284,27 @@ pub fn remote_string(profile_id: &str, path: &str) -> String {
 }
 
 impl ContextProvider for AppCore {
+    fn token_refresh(&self, job: &Job) -> Option<TokenRefresh> {
+        let cfg = self.config.read().unwrap();
+        let account = match job {
+            Job::Validate(a) => a.profile_id.clone(),
+            Job::List(a) => a.account_id.clone(),
+            _ => cfg.vault(job.vault()?)?.account_id.clone(),
+        };
+        let p = cfg.account(&account)?;
+        if !p.app_client || p.custom_client {
+            return None;
+        }
+        let provider = crate::accounts::pkce::Provider::for_kind(p.kind)?;
+        let client = crate::accounts::oauth_clients::public_client(p.kind)?;
+        Some(TokenRefresh {
+            provider,
+            client_id: client.client_id,
+            conf_path: self.paths.rclone_conf(),
+            section: p.section(),
+        })
+    }
+
     fn sync_context(&self, vault_id: &str) -> Result<SyncContext, Rejection> {
         let cfg = self.config.read().unwrap();
         let v = cfg.vault(vault_id).ok_or(Rejection::NotConfigured)?;

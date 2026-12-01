@@ -106,6 +106,23 @@ pub static RULES: LazyLock<Vec<ErrorRule>> = LazyLock::new(|| {
             &["Add the account again with a fresh JSON key from Google Cloud Console"],
         ),
         rule(
+            "mega_2fa",
+            r"(?i)multi-factor authentication required|EMFAREQUIRED",
+            AuthError,
+            "Two-step verification on this MEGA account blocks unattended sync",
+            &[
+                "Turn off two-step verification for this MEGA account, then log in again",
+                "Or use Dropbox or OneDrive for this vault",
+            ],
+        ),
+        rule(
+            "mega_login",
+            r"couldn't login: Object \(typically, node or user\) not found",
+            AuthError,
+            "MEGA refused the email or password",
+            &["Log in again with the correct email and password"],
+        ),
+        rule(
             "auth",
             r"(?i)invalid_grant|unauthorized_client|invalid_client|Error 401|expired_access_token|invalid_access_token|token (has been )?(expired|revoked)|couldn't fetch token|empty token found",
             AuthError,
@@ -281,6 +298,13 @@ mod tests {
         assert_eq!(m("synthetic-sa-badkey.log").rule_id, "auth_sa_key");
         assert_eq!(m("synthetic-rate-limit.log").rule_id, "rate_limit");
         assert_eq!(m("synthetic-port.log").rule_id, "auth_port_in_use");
+        let mfa = m("synthetic-mega-2fa.log");
+        assert_eq!(
+            (mfa.rule_id.as_str(), mfa.outcome),
+            ("mega_2fa", Outcome::AuthError)
+        );
+        assert!(mfa.cause.contains("blocks unattended sync"));
+        assert_eq!(m("synthetic-mega-login.log").rule_id, "mega_login");
         let dup = fixture("synthetic-duplicate.log");
         assert_eq!(match_warnings(dup.lines())[0].rule_id, "drive_duplicates");
     }

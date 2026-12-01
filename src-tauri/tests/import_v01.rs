@@ -7,15 +7,15 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use ogl_lib::app_state::AppCore;
-use ogl_lib::config::import::{import_v01, ImportOutcome};
-use ogl_lib::config::store::{self, AppPaths, Loaded};
-use ogl_lib::config::{self, filters, RemoteTarget, State};
-use ogl_lib::rclone::runner::{CancelHandle, RcloneRunner};
-use ogl_lib::sync::classify::{Outcome, RunSummary};
-use ogl_lib::sync::coordinator::{ExecCtx, Executor, Job, JobResult, SyncKind};
-use ogl_lib::sync::engine::{EngineExecutor, SyncContext};
-use ogl_lib::sync::runs::RunLog;
+use om_lib::app_state::AppCore;
+use om_lib::config::import::{import_v01, ImportOutcome};
+use om_lib::config::store::{self, AppPaths, Loaded};
+use om_lib::config::{self, filters, RemoteTarget, State};
+use om_lib::rclone::runner::{CancelHandle, RcloneRunner};
+use om_lib::sync::classify::{Outcome, RunSummary};
+use om_lib::sync::coordinator::{ExecCtx, Executor, Job, JobResult, SyncKind};
+use om_lib::sync::engine::{EngineExecutor, SyncContext};
+use om_lib::sync::runs::RunLog;
 
 fn bundled() -> PathBuf {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("binaries");
@@ -47,20 +47,20 @@ fn paths(root: &Path, id: &str) -> AppPaths {
 
 /// Provider for the v0.1 layout: one global filters file and workdir.
 struct OldLayout(SyncContext);
-impl ogl_lib::sync::engine::ContextProvider for OldLayout {
-    fn sync_context(&self, _: &str) -> Result<SyncContext, ogl_lib::sync::coordinator::Rejection> {
+impl om_lib::sync::engine::ContextProvider for OldLayout {
+    fn sync_context(&self, _: &str) -> Result<SyncContext, om_lib::sync::coordinator::Rejection> {
         Ok(self.0.clone())
     }
     fn list_context(
         &self,
-        _: &ogl_lib::sync::coordinator::ListArgs,
-    ) -> Result<ogl_lib::sync::engine::ListContext, ogl_lib::sync::coordinator::Rejection> {
-        Err(ogl_lib::sync::coordinator::Rejection::NotConfigured)
+        _: &om_lib::sync::coordinator::ListArgs,
+    ) -> Result<om_lib::sync::engine::ListContext, om_lib::sync::coordinator::Rejection> {
+        Err(om_lib::sync::coordinator::Rejection::NotConfigured)
     }
     fn validate_context(
         &self,
-        _: &ogl_lib::sync::coordinator::ValidateArgs,
-    ) -> Result<ogl_lib::accounts::validate::ValidateContext, String> {
+        _: &om_lib::sync::coordinator::ValidateArgs,
+    ) -> Result<om_lib::accounts::validate::ValidateContext, String> {
         Err("n/a".into())
     }
 }
@@ -147,7 +147,7 @@ async fn imported_vault_syncs_without_resync() {
     let s = run(&old_exec, Job::Resync("v".into())).await;
     assert_eq!(s.outcome, Outcome::Success, "{s:?}");
     assert!(
-        ogl_lib::config::import::md5_path(&old.filters_txt()).exists(),
+        om_lib::config::import::md5_path(&old.filters_txt()).exists(),
         "bisync writes the filters .md5 sidecar"
     );
     let old_fp = config::baseline_fingerprint(

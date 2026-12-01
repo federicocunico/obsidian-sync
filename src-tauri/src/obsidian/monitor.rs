@@ -167,6 +167,9 @@ mod tests {
             assert!(!is_obsidian_main("ObsidianHelper.exe"));
         }
         assert!(!is_obsidian_main("obsidian-gdrive-launcher"));
+        assert!(!is_obsidian_main("obsidian-manager"));
+        assert!(!is_obsidian_main("Obsidian Manager"));
+        assert!(!is_obsidian_main("Obsidian Manager.exe"));
     }
 
     struct Fake(std::collections::VecDeque<bool>);

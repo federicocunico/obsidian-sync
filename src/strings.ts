@@ -2,7 +2,7 @@
 import type { Outcome, PauseReason, Phase, ProfileKind, Step } from "./types";
 
 export const S = {
-  app: "Obsidian GDrive Launcher",
+  app: "Obsidian Manager",
   outcomes: {
     Success: "Success",
     SuccessWithConflicts: "Success with conflicts",

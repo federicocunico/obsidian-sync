@@ -1,5 +1,5 @@
 [package]
-name = "obsidian-gdrive-launcher"
+name = "obsidian-manager"
 version = "0.1.0"
 description = "Launcher that syncs an Obsidian vault with Google Drive or Dropbox via rclone bisync"
 authors = ["federicocunico"]
@@ -9,7 +9,7 @@ edition = "2021"
 rust-version = "1.85"
 
 [lib]
-name = "ogl_lib"
+name = "om_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]

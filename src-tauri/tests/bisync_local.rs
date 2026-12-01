@@ -6,15 +6,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use ogl_lib::config::filters;
-use ogl_lib::rclone::args::{self, BisyncOpts, BisyncPaths};
-use ogl_lib::rclone::runner::{CancelHandle, Engine, RcloneRunner, RunSpec};
-use ogl_lib::sync::classify::{Outcome, Termination};
-use ogl_lib::sync::coordinator::{
+use om_lib::config::filters;
+use om_lib::rclone::args::{self, BisyncOpts, BisyncPaths};
+use om_lib::rclone::runner::{CancelHandle, Engine, RcloneRunner, RunSpec};
+use om_lib::sync::classify::{Outcome, Termination};
+use om_lib::sync::coordinator::{
     ExecCtx, Executor, Job, JobResult, ListArgs, Rejection, SyncKind, ValidateArgs,
 };
-use ogl_lib::sync::engine::{ContextProvider, EngineExecutor, ListContext, SyncContext};
-use ogl_lib::sync::runs::RunLog;
+use om_lib::sync::engine::{ContextProvider, EngineExecutor, ListContext, SyncContext};
+use om_lib::sync::runs::RunLog;
 
 fn bundled() -> PathBuf {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("binaries");
@@ -47,7 +47,7 @@ impl ContextProvider for Local {
     fn validate_context(
         &self,
         _: &ValidateArgs,
-    ) -> Result<ogl_lib::accounts::validate::ValidateContext, String> {
+    ) -> Result<om_lib::accounts::validate::ValidateContext, String> {
         Err("n/a".into())
     }
 }
@@ -119,7 +119,7 @@ fn ctx() -> (ExecCtx, CancelHandle) {
     )
 }
 
-async fn run(r: &Rig, job: Job) -> ogl_lib::sync::classify::RunSummary {
+async fn run(r: &Rig, job: Job) -> om_lib::sync::classify::RunSummary {
     match r.exec.execute(job, ctx().0).await {
         JobResult::Run(s) | JobResult::Preview(s, _) => s,
         other => panic!("unexpected {other:?}"),
@@ -427,7 +427,7 @@ async fn graceful_cancel_mid_transfer_recovers_without_resync() {
     let r = rig();
     baseline(&r).await;
     tick().await;
-    interrupt(&r, ogl_lib::sync::coordinator::CANCEL_GRACE).await;
+    interrupt(&r, om_lib::sync::coordinator::CANCEL_GRACE).await;
     let s = run(&r, Job::Sync("v".into(), SyncKind::Manual)).await;
     assert_eq!(s.outcome, Outcome::Success, "{s:?}");
     assert_eq!(std::fs::metadata(r.p2.join("big.bin")).unwrap().len(), BIG);

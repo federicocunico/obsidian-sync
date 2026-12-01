@@ -69,9 +69,12 @@ jobs:
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Public app IDs (no secrets): repository variables, see README "App registrations".
+          DROPBOX_APP_KEY: ${{ vars.DROPBOX_APP_KEY }}
+          ONEDRIVE_CLIENT_ID: ${{ vars.ONEDRIVE_CLIENT_ID }}
         with:
           tagName: ${{ github.ref_name }}
-          releaseName: Obsidian GDrive Launcher ${{ github.ref_name }}
+          releaseName: Obsidian Manager ${{ github.ref_name }}
           releaseBody: See the README for installation steps (unsigned builds).
           releaseDraft: true
           prerelease: ${{ contains(github.ref_name, '-') }}

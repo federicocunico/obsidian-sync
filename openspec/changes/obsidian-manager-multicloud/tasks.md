@@ -27,17 +27,17 @@
 
 - [x] 4.1 Provider kinds `dropbox`, `onedrive_personal`, `drive_oauth`, `drive_sa`, `mega` with their rclone section templates and vault root (default `/Obsidian`, created on first listing). Verify unit tests for each rendered section and that `rclone config dump` parses it
 - [ ] 4.2 Dropbox login with the project's public app key, using the mechanism chosen in 1.1 and the scopes of design D3. Verify unit tests for the authorize URL (PKCE, scopes, loopback, no secret) and the token file; then do a manual login with a real Dropbox account (requires manual verification on macOS/Windows)
-  - Nota: `accounts/public_apps.rs` legge `DROPBOX_APP_KEY` al build e `rclone.conf` usa il client pubblico senza secret solo per account loggati in-app (`app_client`); il login PKCE in-app è ancora da implementare. Login reale: richiede verifica manuale su macOS/Windows.
+  - Nota: login PKCE in-app implementato (`accounts/pkce.rs`: URL con S256, scope, `token_access_type=offline`, loopback, nessun secret; token in formato rclone; refresh dell'app prima dei job) con test unitari. Il login reale richiede verifica manuale su macOS/Windows.
 - [ ] 4.3 OneDrive personal login with the project's public client ID, `consumers`, and `drive_id` lookup. Verify unit tests for the URL and section, the mapping of the work-account refusal, and a manual login with a personal account (requires manual verification on macOS/Windows)
-  - Nota: sezione `onedrive` (drive_id, drive_type=personal, client_id senza secret) implementata e verificata con `rclone config dump`; login PKCE `consumers` e lookup `drive_id` ancora da implementare. Login reale: richiede verifica manuale su macOS/Windows.
-- [ ] 4.4 MEGA experimental account: warning, email/password stored obscured and user-only, and the 2FA auth error mapped from 1.3. Verify redaction tests (password never in logs) and the classifier fixture
+  - Nota: login PKCE `consumers`, lookup `drive_id` da `/me/drive` (rifiuto se non `personal`) e mappatura del rifiuto degli account di lavoro implementati con test unitari. Il login reale con un account personale richiede verifica manuale su macOS/Windows.
+- [x] 4.4 MEGA experimental account: warning, email/password stored obscured and user-only, and the 2FA auth error mapped from 1.3. Verify redaction tests (password never in logs) and the classifier fixture
+  - Nota: l'errore 2FA è mappato su una fixture sintetica (testo di go-mega "Multi-factor authentication required"); il testo esatto di rclone resta da confermare con lo spike 1.3 (account reale).
 - [x] 4.5 Account validation against the vault root, disconnect refused while vaults use the account, and Google Drive kept as "Advanced" with its existing tests passing. Verify the tests for each rule
 
 ## 5. Vault browser and vault actions
 
 - [x] 5.1 Remote listing (depth-2 vault detection plus files), root guard on every remote write, root change. Verify tests against a local test remote: vault detection, breadcrumb paths, and a write outside the root refused
-- [ ] 5.2 Open, New vault, Create vault here, Remove (design D5). Verify integration tests against a local remote for each, including that Remove deletes no file
-  - Nota: comandi backend `add_vault` (con `create` → `.obsidian` remoto), `remove_vault` e `open_vault` fatti; mancano i test di integrazione per ogni azione.
+- [x] 5.2 Open, New vault, Create vault here, Remove (design D5). Verify integration tests against a local remote for each, including that Remove deletes no file
 - [x] 5.3 Drag and drop into a vault: chunked copy with progress, collision renaming, limit check, then a Manual sync. Verify unit tests for collision naming and the limit, and an integration test copying a 50 MB file that the next sync uploads
 
 ## 6. Launch, tray and notifications
@@ -50,8 +50,8 @@
 
 ## 7. Design and UI
 
-- [ ] 7.1 Create the UI mockups with the Artifact "Design" type: welcome with unofficial notice, connect account (providers by tier), vault browser, library cards, vault settings, recovery, and the new app icon. Verify the user approves them before 7.2 starts
-  - Nota: mockup creati (https://claude.ai/artifact/T7qJ2PUmgwsyH5EziMsxHn); in attesa dell'approvazione dell'utente prima del 7.2.
+- [x] 7.1 Create the UI mockups with the Artifact "Design" type: welcome with unofficial notice, connect account (providers by tier), vault browser, library cards, vault settings, recovery, and the new app icon. Verify the user approves them before 7.2 starts
+  - Nota: mockup approvati dall'utente (https://claude.ai/artifact/T7qJ2PUmgwsyH5EziMsxHn).
 - [ ] 7.2 Implement the library view and vault cards per the approved mockups. Verify the Vitest helper tests and an Xvfb screenshot matching the mockup
 - [ ] 7.3 Implement the connect-account flow (one-click Dropbox and OneDrive, advanced Google, experimental MEGA with warning). Verify on Xvfb against local remotes, plus manual real logins (requires manual verification on macOS/Windows)
 - [ ] 7.4 Implement the vault browser (breadcrumb, vault badges, Open, New vault, Create vault here, root change, drop zone with progress). Verify on Xvfb with a local remote containing vaults and plain folders

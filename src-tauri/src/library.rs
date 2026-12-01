@@ -5,7 +5,7 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::accounts::profiles;
 use crate::config::{paths, Config, ProfileKind, Vault, DEFAULT_INTERVAL_MIN};
@@ -122,6 +122,18 @@ fn writable(dir: &Path) -> bool {
         }
         Err(_) => false,
     }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct AddVaultInput {
+    pub account_id: String,
+    /// Remote folder, relative to the account base.
+    pub remote_path: String,
+    pub name: String,
+    pub local_path: String,
+    /// "New vault" / "Create vault here": create the remote folder and its `.obsidian`.
+    #[serde(default)]
+    pub create: bool,
 }
 
 /// Add a vault to the library. `remote_path` must lie under the account's vault root.

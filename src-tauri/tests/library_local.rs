@@ -8,18 +8,18 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use ogl_lib::accounts::profiles;
-use ogl_lib::app_state::AppCore;
-use ogl_lib::config::store::AppPaths;
-use ogl_lib::config::{filters, Config, Profile, ProfileKind, RemoteTarget, Vault};
-use ogl_lib::library;
-use ogl_lib::rclone::runner::{CancelHandle, RcloneRunner};
-use ogl_lib::sync::classify::{Outcome, RunSummary};
-use ogl_lib::sync::coordinator::{
+use om_lib::accounts::profiles;
+use om_lib::app_state::AppCore;
+use om_lib::config::store::AppPaths;
+use om_lib::config::{filters, Config, Profile, ProfileKind, RemoteTarget, Vault};
+use om_lib::library;
+use om_lib::rclone::runner::{CancelHandle, RcloneRunner};
+use om_lib::sync::classify::{Outcome, RunSummary};
+use om_lib::sync::coordinator::{
     ExecCtx, Executor, Job, JobResult, ListArgs, RemoteEntry, SyncKind,
 };
-use ogl_lib::sync::engine::EngineExecutor;
-use ogl_lib::sync::runs::RunLog;
+use om_lib::sync::engine::EngineExecutor;
+use om_lib::sync::runs::RunLog;
 
 fn bundled() -> PathBuf {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("binaries");
@@ -43,9 +43,11 @@ fn bundled() -> PathBuf {
 
 struct Rig {
     _tmp: tempfile::TempDir,
+    root: PathBuf,
     cloud: PathBuf,
     a: PathBuf,
     b: PathBuf,
+    core: Arc<AppCore>,
     exec: EngineExecutor<RcloneRunner, AppCore>,
 }
 
@@ -112,18 +114,22 @@ fn rig() -> Rig {
         .unwrap();
     }
     let runner = Arc::new(RcloneRunner::new(bundled(), paths.rclone_conf()));
-    let core = Arc::new(AppCore::new(paths.clone(), cfg, runner.clone()));
+    let mut core = AppCore::new(paths.clone(), cfg, runner.clone());
+    core.test_remote_root = Some(cloud.clone());
+    let core = Arc::new(core);
     let exec = EngineExecutor {
         engine: runner,
-        provider: core,
+        provider: core.clone(),
         runlog: Arc::new(RunLog::new(paths.runs_dir())),
         on_step: Arc::new(|_| {}),
     };
     Rig {
         _tmp: tmp,
+        root,
         cloud,
         a,
         b,
+        core,
         exec,
     }
 }
@@ -274,4 +280,119 @@ async fn dropped_50mb_file_is_uploaded_by_the_next_sync() {
         std::fs::read_to_string(r.cloud.join("Obsidian/A/video.mp4")).unwrap(),
         "already here"
     );
+}
+
+// ---- vault actions (task 5.2) ----
+
+fn input(r: &Rig, remote: &str, name: &str, create: bool) -> library::AddVaultInput {
+    library::AddVaultInput {
+        account_id: "acc".into(),
+        remote_path: remote.into(),
+        name: name.into(),
+        local_path: r.root.join("local").join(name).to_string_lossy().into(),
+        create,
+    }
+}
+
+#[tokio::test]
+async fn open_existing_remote_vault() {
+    let r = rig();
+    write(&r.cloud, "Obsidian/Lavoro/.obsidian/app.json", "{}");
+    write(&r.cloud, "Obsidian/Lavoro/Daily/today.md", "hello");
+    let v = r
+        .core
+        .add_vault(input(&r, "Obsidian/Lavoro", "Lavoro", false))
+        .await
+        .unwrap();
+    assert!(r.core.config().vault(&v.id).is_some());
+    let p = run(
+        &r,
+        Job::Preview {
+            vault: v.id.clone(),
+            resync: true,
+        },
+    )
+    .await;
+    assert!(p.outcome.is_success(), "{p:?}");
+    ok(&run(&r, Job::Resync(v.id.clone())).await);
+    let local = PathBuf::from(&v.local_path);
+    assert_eq!(
+        std::fs::read_to_string(local.join("Daily/today.md")).unwrap(),
+        "hello"
+    );
+    assert!(local.join(".obsidian/app.json").exists());
+}
+
+#[tokio::test]
+async fn new_vault_creates_remote_and_local_obsidian_folder() {
+    let r = rig();
+    let v = r
+        .core
+        .add_vault(input(&r, "Obsidian/Diario", "Diario", true))
+        .await
+        .unwrap();
+    assert!(r.cloud.join("Obsidian/Diario/.obsidian").is_dir());
+    let local = PathBuf::from(&v.local_path);
+    assert!(local.join(".obsidian").is_dir());
+    ok(&run(&r, Job::Resync(v.id.clone())).await);
+    write(&local, "first.md", "1");
+    ok(&run(&r, Job::Sync(v.id.clone(), SyncKind::Manual)).await);
+    assert!(r.cloud.join("Obsidian/Diario/first.md").exists());
+}
+
+#[tokio::test]
+async fn create_vault_here_keeps_existing_files() {
+    let r = rig();
+    write(&r.cloud, "Obsidian/Archivio/a.pdf", "A");
+    write(&r.cloud, "Obsidian/Archivio/b.pdf", "B");
+    let v = r
+        .core
+        .add_vault(input(&r, "Obsidian/Archivio", "Archivio", true))
+        .await
+        .unwrap();
+    ok(&run(&r, Job::Resync(v.id.clone())).await);
+    let local = PathBuf::from(&v.local_path);
+    assert_eq!(std::fs::read_to_string(local.join("a.pdf")).unwrap(), "A");
+    assert_eq!(std::fs::read_to_string(local.join("b.pdf")).unwrap(), "B");
+    assert!(r.cloud.join("Obsidian/Archivio/a.pdf").exists());
+    assert!(r.cloud.join("Obsidian/Archivio/.obsidian").is_dir());
+    // Now listed as a vault.
+    let root = list(&r, "Obsidian").await;
+    assert!(root.iter().any(|e| e.name == "Archivio" && e.is_vault));
+}
+
+#[tokio::test]
+async fn writes_outside_the_root_are_refused() {
+    let r = rig();
+    let e = r
+        .core
+        .add_vault(input(&r, "Other/X", "X", true))
+        .await
+        .unwrap_err();
+    assert!(e.contains("inside the account's vault folder"), "{e}");
+    assert!(
+        !r.cloud.join("Other").exists(),
+        "nothing created outside the root"
+    );
+    assert!(!r.root.join("local/X").exists());
+}
+
+#[tokio::test]
+async fn remove_deletes_no_file() {
+    let r = rig();
+    write(&r.a, "keep.md", "k");
+    ok(&run(&r, Job::Resync("A".into())).await);
+    let paths = r.core.paths.clone();
+    assert!(paths.vault_workdir("A").is_dir());
+    r.core.remove_vault("A").await.unwrap();
+    assert!(r.core.config().vault("A").is_none());
+    assert!(!paths.vault_dir("A").exists() && !paths.vault_filters("A").exists());
+    assert_eq!(std::fs::read_to_string(r.a.join("keep.md")).unwrap(), "k");
+    assert_eq!(
+        std::fs::read_to_string(r.cloud.join("Obsidian/A/keep.md")).unwrap(),
+        "k"
+    );
+    // B is untouched and still syncs.
+    write(&r.b, "b.md", "b");
+    ok(&run(&r, Job::Resync("B".into())).await);
 }

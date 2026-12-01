@@ -110,7 +110,7 @@ pub fn evaluate(
 pub async fn check(current: &str) -> Result<Option<UpdateInfo>, String> {
     let client = reqwest::Client::builder()
         .timeout(CHECK_TIMEOUT)
-        .user_agent("obsidian-gdrive-launcher")
+        .user_agent("obsidian-manager")
         .build()
         .map_err(|e| e.to_string())?;
     let resp = client
@@ -149,10 +149,10 @@ mod tests {
       "tag_name": "v0.2.0", "html_url": "https://github.com/federicocunico/obsidian-sync/releases/tag/v0.2.0",
       "draft": false, "prerelease": false,
       "assets": [
-        {"name": "Obsidian.GDrive.Launcher_0.2.0_aarch64.dmg", "browser_download_url": "https://github.com/federicocunico/obsidian-sync/releases/download/v0.2.0/Obsidian.GDrive.Launcher_0.2.0_aarch64.dmg"},
-        {"name": "Obsidian.GDrive.Launcher_0.2.0_x64.dmg", "browser_download_url": "https://github.com/federicocunico/obsidian-sync/releases/download/v0.2.0/Obsidian.GDrive.Launcher_0.2.0_x64.dmg"},
-        {"name": "Obsidian.GDrive.Launcher_0.2.0_x64-setup.exe", "browser_download_url": "https://github.com/federicocunico/obsidian-sync/releases/download/v0.2.0/Obsidian.GDrive.Launcher_0.2.0_x64-setup.exe"},
-        {"name": "Obsidian.GDrive.Launcher_0.2.0_x64_en-US.msi", "browser_download_url": "https://github.com/federicocunico/obsidian-sync/releases/download/v0.2.0/Obsidian.GDrive.Launcher_0.2.0_x64_en-US.msi"}
+        {"name": "Obsidian.Manager_0.2.0_aarch64.dmg", "browser_download_url": "https://github.com/federicocunico/obsidian-sync/releases/download/v0.2.0/Obsidian.Manager_0.2.0_aarch64.dmg"},
+        {"name": "Obsidian.Manager_0.2.0_x64.dmg", "browser_download_url": "https://github.com/federicocunico/obsidian-sync/releases/download/v0.2.0/Obsidian.Manager_0.2.0_x64.dmg"},
+        {"name": "Obsidian.Manager_0.2.0_x64-setup.exe", "browser_download_url": "https://github.com/federicocunico/obsidian-sync/releases/download/v0.2.0/Obsidian.Manager_0.2.0_x64-setup.exe"},
+        {"name": "Obsidian.Manager_0.2.0_x64_en-US.msi", "browser_download_url": "https://github.com/federicocunico/obsidian-sync/releases/download/v0.2.0/Obsidian.Manager_0.2.0_x64_en-US.msi"}
       ]}"#;
 
     #[test]
@@ -179,16 +179,10 @@ mod tests {
         };
         assert_eq!(
             r("windows", "x86_64"),
-            "Obsidian.GDrive.Launcher_0.2.0_x64-setup.exe"
+            "Obsidian.Manager_0.2.0_x64-setup.exe"
         );
-        assert_eq!(
-            r("macos", "aarch64"),
-            "Obsidian.GDrive.Launcher_0.2.0_aarch64.dmg"
-        );
-        assert_eq!(
-            r("macos", "x86_64"),
-            "Obsidian.GDrive.Launcher_0.2.0_x64.dmg"
-        );
+        assert_eq!(r("macos", "aarch64"), "Obsidian.Manager_0.2.0_aarch64.dmg");
+        assert_eq!(r("macos", "x86_64"), "Obsidian.Manager_0.2.0_x64.dmg");
         let linux = evaluate(RELEASE, "0.1.0", "linux", "x86_64")
             .unwrap()
             .unwrap();

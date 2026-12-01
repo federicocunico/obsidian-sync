@@ -14,7 +14,7 @@ use crate::app_state::{AppCore, Boot};
 use crate::config::{self, store, PauseReason, Profile, ProfileKind, RemoteTarget, Vault};
 use crate::library::{self, LocalCheck};
 use crate::obsidian::{launch, registry, uri};
-use crate::rclone::runner::{CancelHandle, Engine, RunSpec};
+use crate::rclone::runner::{CancelHandle, Engine};
 use crate::sync::classify::{Preview, RunSummary};
 use crate::sync::coordinator::{
     Job, JobResult, ListArgs, Rejection, RemoteEntry, Status, SyncKind, ValidateArgs,
@@ -104,74 +104,21 @@ pub fn check_local_folder(
     library::check_local_folder(&core.config(), &path, vault_id.as_deref())
 }
 
-#[derive(Deserialize)]
-pub struct AddVaultInput {
-    pub account_id: String,
-    /// Remote folder, relative to the account base.
-    pub remote_path: String,
-    pub name: String,
-    pub local_path: String,
-    /// "New vault" / "Create vault here": create the remote folder and its `.obsidian`.
-    #[serde(default)]
-    pub create: bool,
-}
-
-/// Run a short rclone command outside the queue (it still takes the engine lock).
 async fn rclone_simple(core: &AppCore, argv: Vec<String>) -> Res<()> {
-    let out = core
-        .runner
-        .run(RunSpec {
-            deadline: Some(std::time::Duration::from_secs(60)),
-            ..RunSpec::new(argv)
-        })
-        .await;
-    if out.exit_code() == Some(0) {
-        Ok(())
-    } else {
-        let c = crate::rclone::errors::match_lines(out.acc.errors.iter().map(String::as_str))
-            .unwrap_or_else(|| crate::rclone::errors::unrecognised(&out.acc.errors.join("\n")));
-        Err(c.cause)
-    }
+    core.run_simple(argv).await
 }
 
 /// Add a vault to the library (vault-browser spec: open a remote vault, create a vault). The
 /// caller then runs the guided preview and initial resync for it.
 #[tauri::command]
-pub async fn add_vault(core: Core<'_>, input: AddVaultInput) -> Res<Vault> {
-    let mut cfg = core.config();
-    let local = library::check_local_folder(&cfg, &input.local_path, None)?;
-    let vault = library::add_vault(
-        &mut cfg,
-        &input.account_id,
-        &input.remote_path,
-        &input.name,
-        &local,
-    )?;
-    std::fs::create_dir_all(&vault.local_path)
-        .map_err(|e| format!("Could not create the local folder: {e}"))?;
-    if input.create {
-        let remote = crate::app_state::remote_string(
-            &vault.account_id,
-            &format!("{}/.obsidian", vault.remote_path),
-        );
-        rclone_simple(&core, crate::rclone::args::mkdir(&remote)).await?;
-        let _ = std::fs::create_dir_all(std::path::Path::new(&vault.local_path).join(".obsidian"));
-    }
-    core.persist(cfg, None).await?;
-    Ok(vault)
+pub async fn add_vault(core: Core<'_>, input: library::AddVaultInput) -> Res<Vault> {
+    core.add_vault(input).await
 }
 
 /// Forget a vault: stops syncing it, deletes its settings and sync state, keeps every file.
 #[tauri::command]
 pub async fn remove_vault(core: Core<'_>, vault_id: String) -> Res<()> {
-    let mut cfg = core.config();
-    library::remove_vault(&mut cfg, &vault_id)?;
-    core.persist(cfg, None).await?;
-    let _ = std::fs::remove_dir_all(core.paths.vault_dir(&vault_id));
-    let filters = core.paths.vault_filters(&vault_id);
-    let _ = std::fs::remove_file(crate::config::import::md5_path(&filters));
-    let _ = std::fs::remove_file(filters);
-    Ok(())
+    core.remove_vault(&vault_id).await
 }
 
 #[derive(Deserialize)]
@@ -236,6 +183,8 @@ pub async fn save_vault_settings(
 pub struct ProviderDto {
     pub kind: ProfileKind,
     pub name: &'static str,
+    /// Shown before connecting (MEGA).
+    pub warning: Option<&'static str>,
     /// main, advanced or experimental.
     pub tier: &'static str,
     /// One-click login available (this build carries the public app ID).
@@ -255,6 +204,7 @@ pub fn list_providers() -> Vec<ProviderDto> {
     .map(|k| ProviderDto {
         kind: k,
         name: k.display_name(),
+        warning: (k == ProfileKind::Mega).then_some(crate::accounts::mega::EXPERIMENTAL_WARNING),
         tier: k.tier(),
         one_click: crate::accounts::oauth_clients::public_client(k).is_some(),
     })
@@ -302,6 +252,27 @@ pub async fn add_sa_profile(
     Ok(p)
 }
 
+/// Connect a MEGA account (experimental). The password is obscured and stored only in the
+/// user-only rclone.conf; it is never logged.
+#[tauri::command]
+pub async fn add_mega_profile(
+    core: Core<'_>,
+    label: String,
+    email: String,
+    password: String,
+    profile_id: Option<String>,
+) -> Res<Profile> {
+    let obscured = crate::accounts::mega::obscure(core.runner.binary(), &password).await?;
+    let mut cfg = core.config();
+    let p = match profile_id.and_then(|id| profiles::find(&cfg, &id).cloned()) {
+        Some(p) if p.kind == ProfileKind::Mega => p,
+        Some(_) => return Err("Not a MEGA account".into()),
+        None => profiles::add_mega_profile(&mut cfg, &label, &email)?,
+    };
+    core.persist(cfg, Some((p.id.clone(), obscured))).await?;
+    Ok(p)
+}
+
 #[derive(Deserialize)]
 pub struct OauthInput {
     pub kind: ProfileKind,
@@ -337,6 +308,16 @@ pub async fn start_oauth(app: AppHandle, core: Core<'_>, input: OauthInput) -> R
     if crate::accounts::oauth_clients::requires_own_client(kind) && client.is_none() {
         return Err(crate::accounts::oauth_clients::GOOGLE_CLIENT_REQUIRED.into());
     }
+    // Dropbox and OneDrive without the user's own app: the project's public app with PKCE.
+    let public = custom
+        .is_none()
+        .then(|| crate::accounts::oauth_clients::public_client(kind))
+        .flatten();
+    if kind == ProfileKind::OnedrivePersonal && custom.is_none() && public.is_none() {
+        return Err(
+            "This build has no OneDrive app ID. See the README, \"App registrations\".".into(),
+        );
+    }
     let (handle, rx) = CancelHandle::new();
     *core.oauth.lock().unwrap() = Some(handle.clone());
     let (_, log_path) = core
@@ -344,27 +325,36 @@ pub async fn start_oauth(app: AppHandle, core: Core<'_>, input: OauthInput) -> R
         .new_log_file("validation", &uuid::Uuid::new_v4().to_string());
     let a1 = app.clone();
     let a2 = app.clone();
-    let res = oauth::login(
-        &*core.runner,
-        kind.rclone_backend(),
-        kind.drive_scope(),
-        client
-            .as_ref()
-            .map(|c| (c.client_id.clone(), c.client_secret.clone())),
-        handle,
-        rx,
-        oauth::LOGIN_TIMEOUT,
-        Some(log_path.clone()),
-        Arc::new(move |s: OauthState| {
-            let _ = a1.emit("oauth://state", s);
-        }),
-        Arc::new(move |url: &str| {
-            if let Err(e) = a2.opener().open_url(url, None::<&str>) {
-                log::warn!("could not open the browser: {e}");
-            }
-        }),
-    )
-    .await;
+    let mut pkce_extra: Option<(Option<String>, Option<String>)> = None;
+    let res = if let Some(pc) = &public {
+        let r = pkce_login(&app, kind, &pc.client_id, rx).await;
+        r.map(|(token, drive_id, identity)| {
+            pkce_extra = Some((drive_id, identity));
+            oauth::Login { token }
+        })
+    } else {
+        oauth::login(
+            &*core.runner,
+            kind.rclone_backend(),
+            kind.drive_scope(),
+            client
+                .as_ref()
+                .map(|c| (c.client_id.clone(), c.client_secret.clone())),
+            handle,
+            rx,
+            oauth::LOGIN_TIMEOUT,
+            Some(log_path.clone()),
+            Arc::new(move |s: OauthState| {
+                let _ = a1.emit("oauth://state", s);
+            }),
+            Arc::new(move |url: &str| {
+                if let Err(e) = a2.opener().open_url(url, None::<&str>) {
+                    log::warn!("could not open the browser: {e}");
+                }
+            }),
+        )
+        .await
+    };
     *core.oauth.lock().unwrap() = None;
     let login = match res {
         Ok(l) => l,
@@ -394,10 +384,20 @@ pub async fn start_oauth(app: AppHandle, core: Core<'_>, input: OauthInput) -> R
             profiles::add_oauth_profile(&mut cfg, &core.paths, kind, &input.label, custom, None)?
         }
     };
+    if let Some(p) = profiles::find_mut(&mut cfg, &profile.id) {
+        // The token's issuer decides which client rclone.conf names (see `app_client`).
+        p.app_client = public.is_some();
+        if let Some((drive_id, _)) = &pkce_extra {
+            p.drive_id = drive_id.clone();
+        }
+    }
     core.persist(cfg, Some((profile.id.clone(), login.token)))
         .await?;
-    // Account identity, when the provider exposes it (Dropbox does; Drive does not).
-    let identity = userinfo(&core, &profile.id).await;
+    // Account identity, when the provider exposes it (Dropbox and OneDrive do; Drive does not).
+    let identity = match pkce_extra {
+        Some((_, Some(id))) => Some(id),
+        _ => userinfo(&core, &profile.id).await,
+    };
     let mut cfg = core.config();
     if let Some(p) = profiles::find_mut(&mut cfg, &profile.id) {
         p.identity = identity;
@@ -421,6 +421,46 @@ pub async fn start_oauth(app: AppHandle, core: Core<'_>, input: OauthInput) -> R
         }
     }
     Ok(out)
+}
+
+/// PKCE login with the project's public app: returns (rclone token JSON, OneDrive drive ID,
+/// account identity).
+async fn pkce_login(
+    app: &AppHandle,
+    kind: ProfileKind,
+    client_id: &str,
+    cancel: tokio::sync::watch::Receiver<Option<std::time::Duration>>,
+) -> Result<(String, Option<String>, Option<String>), OauthState> {
+    use crate::accounts::pkce::{self, Provider};
+    let fail = |reason: String| OauthState::Failed { reason };
+    let provider = Provider::for_kind(kind).ok_or_else(|| fail("Not a PKCE provider".into()))?;
+    let _ = app.emit("oauth://state", OauthState::Starting);
+    let listener = pkce::bind().await.map_err(fail)?;
+    let (verifier, challenge) = pkce::pkce_pair();
+    let state = uuid::Uuid::new_v4().simple().to_string();
+    let url = pkce::authorize_url(provider, client_id, &challenge, &state);
+    let _ = app.emit(
+        "oauth://state",
+        OauthState::WaitingForBrowser { url: url.clone() },
+    );
+    if let Err(e) = app.opener().open_url(&url, None::<&str>) {
+        log::warn!("could not open the browser: {e}");
+    }
+    let code =
+        pkce::wait_for_code(listener, provider, &state, oauth::LOGIN_TIMEOUT, cancel).await?;
+    let token = pkce::exchange_code(provider, client_id, &code, &verifier)
+        .await
+        .map_err(fail)?;
+    let access = pkce::access_token_of(&token).unwrap_or_default();
+    let (drive_id, identity) = match provider {
+        Provider::OneDrive => {
+            let (id, name) = pkce::onedrive_drive(&access).await.map_err(fail)?;
+            (Some(id), name)
+        }
+        Provider::Dropbox => (None, pkce::dropbox_identity(&access).await),
+    };
+    let _ = app.emit("oauth://state", OauthState::Connected);
+    Ok((token, drive_id, identity))
 }
 
 async fn userinfo(core: &AppCore, id: &str) -> Option<String> {

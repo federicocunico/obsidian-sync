@@ -1,3 +1,3 @@
 fn main() {
-    ogl_lib::run()
+    om_lib::run()
 }

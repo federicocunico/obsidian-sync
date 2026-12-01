@@ -1,48 +1,64 @@
-"""Generate the placeholder app icon source and the tray state icons.
+"""Generate the Obsidian Manager app icon source and the tray state icons.
+
+Mark: three stacked layers (vaults kept in sync) on a teal tile — original, nothing borrowed
+from Obsidian's logo. Matches the approved AppIcon mockup.
 
 Run: python3 scripts/gen-icons.py && npx tauri icon src-tauri/icons/app-icon.png
 """
 from PIL import Image, ImageDraw
 
 OUT = "src-tauri/icons"
-PURPLE = (124, 58, 237, 255)
+TEAL = (15, 118, 110, 255)
+WHITE = (255, 255, 255, 255)
+BLACK = (0, 0, 0, 255)
+
+# The mark in a 24-unit box (same geometry as the mockup's SVG).
+TOP = [(3, 7.5), (12, 3), (21, 7.5), (12, 12), (3, 7.5)]
+MID = [(3, 12), (12, 16.5), (21, 12)]
+LOW = [(3, 16.5), (12, 21), (21, 16.5)]
 
 
-def gem(draw, box, fill):
-    x0, y0, x1, y1 = box
-    cx = (x0 + x1) / 2
-    draw.polygon([(cx, y0), (x1, y0 + (y1 - y0) * 0.38), (cx + (x1 - cx) * 0.55, y1),
-                  (x0 + (cx - x0) * 0.45, y1), (x0, y0 + (y1 - y0) * 0.38)], fill=fill)
+def layers(draw, ox, oy, scale, width, color):
+    for path in (TOP, MID, LOW):
+        pts = [(ox + x * scale, oy + y * scale) for x, y in path]
+        draw.line(pts, fill=color, width=round(width), joint="curve")
+        r = width / 2
+        for x, y in pts:  # round caps and joins
+            draw.ellipse([x - r, y - r, x + r, y + r], fill=color)
 
 
 def app_icon():
-    size = 1024
+    ss = 4  # supersampling for smooth edges
+    size = 1024 * ss
     im = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     d = ImageDraw.Draw(im)
-    d.rounded_rectangle([40, 40, size - 40, size - 40], radius=200, fill=(30, 27, 46, 255))
-    gem(d, (262, 190, 762, 834), PURPLE)
-    # sync arrows hint
-    d.arc([180, 180, 844, 844], start=200, end=320, fill=(255, 255, 255, 255), width=40)
-    d.arc([180, 180, 844, 844], start=20, end=140, fill=(255, 255, 255, 255), width=40)
-    im.save(f"{OUT}/app-icon.png")
+    pad = 40 * ss
+    d.rounded_rectangle([pad, pad, size - pad, size - pad], radius=230 * ss, fill=TEAL)
+    mark = 600 * ss  # 150/256 of the tile, as in the mockup
+    o = (size - mark) / 2
+    layers(d, o, o, mark / 24, 1.6 * mark / 24, WHITE)
+    im.resize((1024, 1024), Image.LANCZOS).save(f"{OUT}/app-icon.png")
 
 
 def tray(name, dot, template):
-    size = 64
+    ss = 8
+    size = 64 * ss
     im = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     d = ImageDraw.Draw(im)
-    color = (0, 0, 0, 255) if template else PURPLE
-    gem(d, (10, 4, 54, 60), color)
+    color = BLACK if template else TEAL
+    s = size / 24
+    layers(d, 0, 0, s, 2.4 * s, color)
     if dot is not None:
-        # badge: on template icons we cut a hole + small mark so it stays monochrome
+        c0, c1 = 34 * ss, 64 * ss
         if template:
-            d.ellipse([34, 34, 64, 64], fill=(0, 0, 0, 0))
-            d.ellipse([39, 39, 59, 59], fill=(0, 0, 0, 255))
+            # Monochrome badge: cut a ring, then a filled dot.
+            d.ellipse([c0, c0, c1, c1], fill=(0, 0, 0, 0))
+            d.ellipse([39 * ss, 39 * ss, 59 * ss, 59 * ss], fill=BLACK)
         else:
-            d.ellipse([34, 34, 64, 64], fill=(255, 255, 255, 255))
-            d.ellipse([38, 38, 60, 60], fill=dot)
+            d.ellipse([c0, c0, c1, c1], fill=WHITE)
+            d.ellipse([38 * ss, 38 * ss, 60 * ss, 60 * ss], fill=dot)
     suffix = "-template" if template else ""
-    im.save(f"{OUT}/tray-{name}{suffix}.png")
+    im.resize((64, 64), Image.LANCZOS).save(f"{OUT}/tray-{name}{suffix}.png")
 
 
 app_icon()

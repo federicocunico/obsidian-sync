@@ -1,0 +1,1 @@
+{"time":"2026-12-01T10:00:00.000000000Z","level":"critical","msg":"Failed to create file system for \"p_m:Obsidian\": couldn't login: Multi-factor authentication required","source":"cmd/cmd.go:102"}

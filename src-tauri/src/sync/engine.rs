@@ -45,7 +45,20 @@ pub struct ListContext {
     pub base: String,
 }
 
+/// A token the app refreshes itself before a job (public PKCE clients, design D3).
+#[derive(Debug, Clone)]
+pub struct TokenRefresh {
+    pub provider: crate::accounts::pkce::Provider,
+    pub client_id: String,
+    pub conf_path: PathBuf,
+    pub section: String,
+}
+
 pub trait ContextProvider: Send + Sync + 'static {
+    /// The token to refresh before `job`, if its account uses the app's public client.
+    fn token_refresh(&self, _job: &Job) -> Option<TokenRefresh> {
+        None
+    }
     fn sync_context(&self, vault_id: &str) -> Result<SyncContext, Rejection>;
     fn list_context(&self, args: &ListArgs) -> Result<ListContext, Rejection>;
     fn validate_context(
@@ -65,8 +78,38 @@ fn now_rfc3339(t: SystemTime) -> String {
     chrono::DateTime::<chrono::Utc>::from(t).to_rfc3339()
 }
 
+/// Refresh the stored token when it expires soon. Failures are logged and the run goes on:
+/// a revoked token then surfaces as the run's authentication error.
+pub async fn refresh_token_if_needed<E: Engine>(engine: &E, r: &TokenRefresh) {
+    use crate::accounts::pkce;
+    use crate::config::rclone_conf;
+    let Some(token) = rclone_conf::get_key(&r.conf_path, &r.section, "token") else {
+        return;
+    };
+    if !pkce::needs_refresh(&token, SystemTime::now()) {
+        return;
+    }
+    match pkce::refresh(r.provider, &r.client_id, &token).await {
+        Ok(new) => {
+            let (path, section) = (r.conf_path.clone(), r.section.clone());
+            let res = engine
+                .with_lock(move || rclone_conf::set_key(&path, &section, "token", &new))
+                .await;
+            if let Err(e) = res {
+                log::error!("could not store the refreshed token of {}: {e}", r.section);
+            } else {
+                log::info!("refreshed the token of {}", r.section);
+            }
+        }
+        Err(e) => log::warn!("token refresh for {} failed: {e}", r.section),
+    }
+}
+
 impl<E: Engine, P: ContextProvider> Executor for EngineExecutor<E, P> {
     async fn execute(&self, job: Job, ctx: ExecCtx) -> JobResult {
+        if let Some(r) = self.provider.token_refresh(&job) {
+            refresh_token_if_needed(&*self.engine, &r).await;
+        }
         match &job {
             Job::Validate(a) => match self.provider.validate_context(a) {
                 Ok(vctx) => JobResult::Validation(

@@ -125,6 +125,55 @@ pub fn render(existing: &str, inputs: &[SectionInput<'_>]) -> String {
     out
 }
 
+/// Read one key of a section.
+pub fn get_key(path: &Path, section: &str, key: &str) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    parse(&text)
+        .get(section)?
+        .iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v.clone())
+}
+
+/// Replace (or add) one key of an existing section, keeping everything else. Must be called
+/// with the engine lock held.
+pub fn set_key(path: &Path, section: &str, key: &str, value: &str) -> io::Result<()> {
+    let text = std::fs::read_to_string(path)?;
+    let mut out = String::new();
+    let mut in_section = false;
+    let mut done = false;
+    for line in text.lines() {
+        let l = line.trim();
+        if l.starts_with('[') && l.ends_with(']') {
+            if in_section && !done {
+                out.push_str(&format!("{key} = {value}\n"));
+                done = true;
+            }
+            in_section = l[1..l.len() - 1].trim() == section;
+        } else if in_section && !done {
+            if let Some((k, _)) = l.split_once('=') {
+                if k.trim() == key {
+                    out.push_str(&format!("{key} = {value}\n"));
+                    done = true;
+                    continue;
+                }
+            }
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    if in_section && !done {
+        out.push_str(&format!("{key} = {value}\n"));
+        done = true;
+    }
+    if !done {
+        return Err(io::Error::new(io::ErrorKind::NotFound, "section not found"));
+    }
+    write_atomic(path, out.as_bytes())?;
+    crate::accounts::profiles::restrict_permissions(path)?;
+    Ok(())
+}
+
 /// Merge-render and atomically write `rclone.conf`. Must be called with the engine lock held.
 pub fn write(path: &Path, inputs: &[SectionInput<'_>]) -> io::Result<()> {
     let existing = match std::fs::read_to_string(path) {
@@ -354,6 +403,25 @@ mod tests {
                 0o600
             );
         }
+    }
+
+    #[test]
+    fn set_key_replaces_or_adds_in_one_section() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("rclone.conf");
+        std::fs::write(
+            &p,
+            "# hdr\n[p_a]\ntype = dropbox\ntoken = OLD\n\n[p_b]\ntype = onedrive\ntoken = KEEP\n",
+        )
+        .unwrap();
+        set_key(&p, "p_a", "token", "NEW").unwrap();
+        set_key(&p, "p_b", "drive_id", "D1").unwrap();
+        assert_eq!(get_key(&p, "p_a", "token").as_deref(), Some("NEW"));
+        assert_eq!(get_key(&p, "p_b", "token").as_deref(), Some("KEEP"));
+        assert_eq!(get_key(&p, "p_b", "drive_id").as_deref(), Some("D1"));
+        assert_eq!(get_key(&p, "p_a", "drive_id"), None);
+        assert!(set_key(&p, "p_zz", "token", "x").is_err());
+        assert!(std::fs::read_to_string(&p).unwrap().starts_with("# hdr\n"));
     }
 
     #[test]

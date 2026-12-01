@@ -1,4 +1,4 @@
-//! Obsidian GDrive Launcher backend.
+//! Obsidian Manager backend (unofficial; not affiliated with Obsidian).
 
 pub mod accounts;
 pub mod app_state;
@@ -75,6 +75,7 @@ pub fn run() {
             commands::list_providers,
             commands::list_profiles,
             commands::add_sa_profile,
+            commands::add_mega_profile,
             commands::start_oauth,
             commands::cancel_oauth,
             commands::delete_profile,
