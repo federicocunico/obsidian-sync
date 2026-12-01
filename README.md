@@ -356,8 +356,13 @@ The workflow writes the tag's version into `package.json`, `src-tauri/Cargo.toml
 repository do not have to be bumped first. Tags must be `vX.Y.Z`, or `vX.Y.Z-N` for a
 pre-release (published as a pre-release, which the in-app update banner ignores); other tags
 fail before anything is built. Watch **Actions → Release**: the release is published when the
-Windows and macOS builds have succeeded. If a build fails for an infrastructure reason (for
-example no macOS runner available), use **Re-run failed jobs** on that run. Installed apps show
+Windows build has succeeded and the macOS build has either succeeded or never got a runner.
+GitHub's Apple Silicon runners are often unavailable: the release then goes out without the
+macOS installer, with a note in its text (re-run the macOS job and upload its `.dmg`, or cut the
+next release, to add it). A macOS build that ran and failed blocks the release. In CI the macOS
+tests are in the separate, best-effort **CI macOS** workflow (cancelled, not failed, when no
+runner is available within 10 minutes); **CI** (Windows) is the required check. Repository
+rules: `AGENTS.md`. Installed apps show
 the new version within a day, or at next start.
 
 Bumping the files in the repository as well is optional; it keeps the version shown by

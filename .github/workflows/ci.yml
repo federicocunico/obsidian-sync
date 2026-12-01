@@ -13,58 +13,9 @@ permissions:
   contents: read
 
 jobs:
-  test:
-    name: test (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        # macOS on Intel: GitHub often has no arm64 runner free and cancels the job after 15
-        # minutes without running it. The code has no architecture-specific paths.
-        os: [macos-26-intel, windows-latest]
-    runs-on: ${{ matrix.os }}
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-          cache: npm
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
-
-      - name: Install npm dependencies
-        run: npm ci
-
-      - name: Fetch pinned rclone for the host
-        run: node scripts/fetch-rclone.mjs
-
-      - name: Build frontend (tauri-build embeds dist/)
-        run: npm run build
-
-      - name: cargo fmt
-        working-directory: src-tauri
-        run: cargo fmt --check
-
-      - name: cargo clippy
-        working-directory: src-tauri
-        run: cargo clippy --all-targets --features integration -- -D warnings
-
-      - name: cargo test (unit + local-to-local bisync integration)
-        working-directory: src-tauri
-        run: cargo test --features integration
-
-      - name: Frontend typecheck, lint, test
-        run: |
-          npm run typecheck
-          npm run lint
-          npm test
-
+  # macOS (Apple Silicon) runs in ci-macos.yml: GitHub's arm64 runners are often unavailable,
+  # and a job that never gets a runner would mark this workflow as failed.
+  windows:
+    uses: ./.github/workflows/test.yml
+    with:
+      os: windows-latest

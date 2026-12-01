@@ -1,0 +1,63 @@
+name: Test
+
+# Reusable: the checks of `make check` on one runner.
+on:
+  workflow_call:
+    inputs:
+      os:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test (${{ inputs.os }})
+    runs-on: ${{ inputs.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Fetch pinned rclone for the host
+        run: node scripts/fetch-rclone.mjs
+
+      - name: Build frontend (tauri-build embeds dist/)
+        run: npm run build
+
+      - name: cargo fmt
+        working-directory: src-tauri
+        run: cargo fmt --check
+
+      - name: cargo clippy
+        working-directory: src-tauri
+        run: cargo clippy --all-targets --features integration -- -D warnings
+
+      - name: cargo test (unit + local-to-local bisync integration)
+        working-directory: src-tauri
+        run: cargo test --features integration
+
+      - name: Frontend typecheck, lint, test
+        run: |
+          npm run typecheck
+          npm run lint
+          npm test
+
