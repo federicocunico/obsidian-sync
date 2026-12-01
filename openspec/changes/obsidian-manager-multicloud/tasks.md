@@ -70,6 +70,9 @@
   - Nota: README, versione 0.2.0 e workflow (ID pubblici da repository variables) aggiornati; il test del banner riconosce `Obsidian.Manager_0.2.0_*`. CI verde su macOS e Windows per il commit 0978eb0 su main.
 - [ ] 8.2 End-to-end check on real machines: upgrade from v0.1.0 to v0.2.0 (import without resync), one-click Dropbox and OneDrive login, open two vaults, sync, quit (requires manual verification on macOS/Windows)
 
+- [x] 8.3 Drop the macOS Intel build (user decision): release matrix, README, updater-ci delta; the update banner on an Intel Mac falls back to the release page. Verify with the update-check unit test
+  - Nota: decisione dell'utente dopo che la build Intel della v0.2.1 non ha trovato runner GitHub.
+
 ## Workflow follow-up
 
 - Archive `obsidian-gdrive-launcher` before archiving this change: the MODIFIED deltas need its specs in `openspec/specs/`.

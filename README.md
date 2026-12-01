@@ -5,7 +5,7 @@ companion app for [Obsidian](https://obsidian.md). Obsidian is a trademark of Dy
 
 Obsidian Manager keeps your Obsidian vaults in **your own cloud** — Dropbox, OneDrive, Google
 Drive or MEGA — and opens them in Obsidian, synced. It runs on Windows 10/11 (x64) and macOS
-(Apple Silicon and Intel).
+on Apple Silicon (M1 and later). Intel Macs are not supported.
 
 - **Connect an account** with one click and your browser (Dropbox, OneDrive), or with the
   advanced options (Google Drive, MEGA).
@@ -43,7 +43,8 @@ Download the installer for your system from the
 
 - **Windows 10/11 (x64):** `…_x64-setup.exe` (NSIS) or `…_x64_en-US.msi`
 - **macOS Apple Silicon (M1 and later):** `…_aarch64.dmg`
-- **macOS Intel:** `…_x64.dmg`
+
+There is no build for Intel Macs.
 
 The installers are **not code-signed**, so the system warns on first launch.
 
@@ -273,7 +274,7 @@ classification, `accounts/` profiles, logins and validation, `library.rs` vault 
 
 Releases are built by `.github/workflows/release.yml` when a tag `v*` is pushed. It checks that
 the tag matches the version in all three manifests, builds the Windows (`.msi`, `.exe`) and macOS
-(two `.dmg`) installers, uploads them to a **draft** release, and publishes the release only when
+Apple Silicon (`.dmg`) installers, uploads them to a **draft** release, and publishes the release only when
 every build succeeded. No repository secret is needed (only the automatic `GITHUB_TOKEN`): the
 app contains no OAuth secret and no update-signing key.
 

@@ -183,6 +183,17 @@ mod tests {
         );
         assert_eq!(r("macos", "aarch64"), "Obsidian.Manager_0.2.0_aarch64.dmg");
         assert_eq!(r("macos", "x86_64"), "Obsidian.Manager_0.2.0_x64.dmg");
+        // Releases have no Intel Mac installer: the banner then links to the release page.
+        let no_intel = RELEASE.replace(
+            r#"{"name": "Obsidian.Manager_0.2.0_x64.dmg", "browser_download_url": "https://github.com/federicocunico/obsidian-sync/releases/download/v0.2.0/Obsidian.Manager_0.2.0_x64.dmg"},"#,
+            "",
+        );
+        assert!(!no_intel.contains("x64.dmg"));
+        let intel = evaluate(&no_intel, "0.1.0", "macos", "x86_64")
+            .unwrap()
+            .unwrap();
+        assert_eq!(intel.download_url, None);
+        assert!(is_allowed_url(&intel.page_url));
         let linux = evaluate(RELEASE, "0.1.0", "linux", "x86_64")
             .unwrap()
             .unwrap();
