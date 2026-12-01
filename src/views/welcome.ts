@@ -57,7 +57,9 @@ export function welcomeView(root: HTMLElement, params: URLSearchParams, firstRun
   }
 
   function render() {
-    const main = providers.filter((p) => p.tier === "main");
+    // A provider without a public app in this build is not offered (Dropbox falls back to
+    // rclone's own app, so it is always available).
+    const main = providers.filter((p) => p.tier === "main" && (p.one_click || p.kind === "dropbox_oauth"));
     const mega = providers.find((p) => p.kind === "mega");
     const head = firstRun
       ? h("div", { class: "hero" },

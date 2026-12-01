@@ -244,8 +244,7 @@ Pass `--target <triple>` for another target.
 npm run tauri dev
 ```
 
-Without `DROPBOX_APP_KEY` / `ONEDRIVE_CLIENT_ID` in the build environment, Dropbox falls back to
-rclone's own Dropbox app and OneDrive shows "Not available in this build".
+Without `ONEDRIVE_CLIENT_ID` in the build environment, OneDrive is not offered.
 
 Tests and checks (the same as CI):
 
@@ -282,9 +281,11 @@ app contains no OAuth secret and no update-signing key.
 
 Dropbox and OneDrive login use the project's own app registrations. They contain **no secret**:
 the app uses OAuth with PKCE and a loopback redirect, and only the public app/client ID is
-compiled in. The release workflow reads both IDs from **repository variables** (Settings →
-Secrets and variables → Actions → **Variables**): `DROPBOX_APP_KEY` and `ONEDRIVE_CLIENT_ID`.
-One-time setup, free:
+compiled in. The Dropbox app key is built in (`src-tauri/src/accounts/public_apps.rs`); the
+release workflow can override it, and enables OneDrive, through **repository variables**
+(Settings → Secrets and variables → Actions → **Variables**): `DROPBOX_APP_KEY` and
+`ONEDRIVE_CLIENT_ID`. OneDrive is implemented but not offered while `ONEDRIVE_CLIENT_ID` is
+unset. One-time setup, free:
 
 **Dropbox**
 
@@ -295,7 +296,9 @@ One-time setup, free:
    page shows **Allow public clients (Implicit Grant & PKCE)**, set it to **Allow**.
 4. **Permissions**: enable `files.metadata.read`, `files.metadata.write`, `files.content.read`,
    `files.content.write` and `account_info.read`, then **Submit**.
-5. Copy the **App key** (not the secret) into the repository variable `DROPBOX_APP_KEY`.
+5. Copy the **App key** (not the secret) into `DROPBOX_APP_KEY` in `public_apps.rs` (or the
+   repository variable of the same name). Check it with
+   `OM_DROPBOX_PROBE_KEY=<app key> cargo test --test dropbox_probe` (no account needed).
 6. The app starts in *development* status (up to 500 users). When the dashboard shows about 40
    linked users, click **Apply for production** (it asks for the privacy policy URL: this
    repository's `PRIVACY.md`): after 50 users Dropbox gives two weeks before it blocks new

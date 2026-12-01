@@ -3,8 +3,10 @@
 ## 1. Spikes and registrations
 
 - [ ] 1.1 Spike S1, Dropbox PKCE with a secret-less app. Register a test Dropbox app (scoped, Full Dropbox, redirect `http://localhost:53682/`) and log in to a real account through `rclone authorize dropbox` with a blob containing only `client_id`; if that fails, through an in-app PKCE prototype. Then run `rclone lsjson` and force a token refresh. Verify by recording in design.md which path works, including the refresh
+  - Nota: app Dropbox reale registrata (key `f88wnrltis1mdpn`, integrata in `public_apps.rs`). Verificato senza account con `tests/dropbox_probe.rs` e con l'app su Xvfb: key riconosciuta, redirect `http://localhost:53682/` accettato, scambio del codice e refresh senza secret accettati (rispondono solo `invalid_grant` per codice o token finti). Mancano il login con un account reale e il refresh dopo ore.
   - Nota: parzialmente verificato — rclone v1.76 non usa PKCE per Dropbox/OneDrive (nessun `code_challenge` nell'URL di consenso), quindi login PKCE in-app (design D3). Richiede verifica manuale su macOS/Windows: registrazione app di test e login/refresh con un account Dropbox reale.
 - [ ] 1.2 Spike S2, OneDrive personal as a public client. Register an Entra app ("Personal Microsoft accounts only", public client flows on, redirect `http://localhost`) and do the same login and refresh as 1.1 with `consumers`, scopes `Files.ReadWrite offline_access User.Read`, and `drive_id` from `/me/drive`. Verify a work account is refused, and record the outcome and S4 (whether a free tenant is enough) in design.md
+  - Nota: OneDrive resta implementato ma non viene offerto finché `ONEDRIVE_CLIENT_ID` non è impostato; per ora l'utente non lo userà.
   - Nota: richiede verifica manuale su macOS/Windows — registrazione Entra e login con un account Microsoft personale reale.
 - [ ] 1.3 Spike S3, MEGA with and without 2FA. With rclone v1.76, check whether a login with a 2FA code keeps working for later runs. Verify by recording whether unattended sync is possible, and the exact rclone error to map
   - Nota: richiede verifica manuale su macOS/Windows — serve un account MEGA reale (con e senza 2FA).

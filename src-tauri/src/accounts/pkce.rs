@@ -192,7 +192,7 @@ pub fn parse_callback(request: &str) -> Callback {
     }
 }
 
-const PAGE_OK: &str = "<!doctype html><meta charset=utf-8><title>Obsidian Manager</title><body style=\"font-family:system-ui;margin:3em\"><h2>Connected</h2><p>You can close this tab and return to Obsidian Manager.</p>";
+const PAGE_OK: &str = "<!doctype html><meta charset=utf-8><title>Obsidian Manager</title><body style=\"font-family:system-ui;margin:3em\"><h2>Login received</h2><p>You can close this tab and return to Obsidian Manager.</p>";
 const PAGE_ERR: &str = "<!doctype html><meta charset=utf-8><title>Obsidian Manager</title><body style=\"font-family:system-ui;margin:3em\"><h2>Login not completed</h2><p>Return to Obsidian Manager for details.</p>";
 
 async fn respond(stream: &mut tokio::net::TcpStream, status: &str, body: &str) {
@@ -606,7 +606,10 @@ mod tests {
             let mut out = String::new();
             let _ = s.read_to_string(&mut out).await;
             if req.contains("good") {
-                assert!(out.contains("200 OK") && out.contains("Connected"), "{out}");
+                assert!(
+                    out.contains("200 OK") && out.contains("Login received"),
+                    "{out}"
+                );
             }
         }
         assert_eq!(waiter.await.unwrap(), Ok("C0DE".into()));
