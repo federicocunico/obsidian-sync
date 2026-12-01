@@ -1,0 +1,119 @@
+# Obsidian Manager: local builds, installers, checks and GitHub CI/release status.
+# Works with GNU make 3.81+ (macOS default) and on Windows from Git Bash / MSYS2.
+# `make help` lists the targets.
+
+SHELL := bash
+.DEFAULT_GOAL := help
+
+# Host target triple (from rustc), overridable: make installer TARGET=aarch64-apple-darwin
+TARGET ?= $(shell rustc -vV 2>/dev/null | sed -n 's/^host: //p')
+EXE    := $(if $(findstring windows,$(TARGET)),.exe,)
+RCLONE := src-tauri/binaries/rclone-$(TARGET)$(EXE)
+BUNDLE := src-tauri/target/$(TARGET)/release/bundle
+
+# Installer formats per platform (subset of tauri.conf.json bundle.targets).
+ifneq (,$(findstring apple-darwin,$(TARGET)))
+  BUNDLES ?= app,dmg
+else ifneq (,$(findstring windows,$(TARGET)))
+  BUNDLES ?= nsis,msi
+else
+  BUNDLES ?=
+endif
+
+TAURI := npx tauri
+
+.PHONY: help setup deps rclone dev build installer check check-rust check-frontend test \
+        fmt clean ci-status ci-watch ci-logs release-status release
+
+help: ## Show this help
+	@echo "Target: $(TARGET)"
+	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | \
+	  awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
+
+# ---------------------------------------------------------------- setup
+
+node_modules/.package-lock.json: package-lock.json
+	npm ci
+
+deps: node_modules/.package-lock.json ## Install npm dependencies (npm ci, only when the lockfile changed)
+
+$(RCLONE): rclone.version
+	node scripts/fetch-rclone.mjs --target $(TARGET) --force
+
+rclone: $(RCLONE) ## Fetch the pinned rclone for TARGET
+
+setup: deps rclone ## Everything needed to build and run
+
+# ---------------------------------------------------------------- build
+
+dev: setup ## Run the app in dev mode (hot reload)
+	$(TAURI) dev
+
+build: setup ## Release build of the app for the local platform, no installer
+	$(TAURI) build --target $(TARGET) --no-bundle
+	@echo "Binary in src-tauri/target/$(TARGET)/release/"
+
+installer: setup ## Installers for the local platform (macOS: .app + .dmg, Windows: .exe + .msi)
+	@test -n "$(BUNDLES)" || { echo "No installer for $(TARGET): releases are macOS arm64 and Windows x64 only."; exit 1; }
+	$(TAURI) build --target $(TARGET) --bundles $(BUNDLES)
+	@echo "Installers:"
+	@find $(BUNDLE) -maxdepth 2 \( -name '*.dmg' -o -name '*.app' -o -name '*.exe' -o -name '*.msi' \) -print
+
+# ---------------------------------------------------------------- checks (same as CI)
+
+check: check-rust check-frontend ## All checks run by CI
+
+check-rust: setup
+	npm run build
+	cd src-tauri && cargo fmt --check
+	cd src-tauri && cargo clippy --all-targets --features integration -- -D warnings
+	cd src-tauri && cargo test --features integration
+
+check-frontend: deps
+	npm run typecheck
+	npm run lint
+	npm test
+
+test: setup ## Rust and frontend tests only
+	cd src-tauri && cargo test --features integration
+	npm test
+
+fmt: ## Format Rust code
+	cd src-tauri && cargo fmt
+
+clean: ## Remove build outputs (keeps node_modules and rclone)
+	rm -rf dist src-tauri/target
+
+# ---------------------------------------------------------------- GitHub
+
+BRANCH ?= $(shell git rev-parse --abbrev-ref HEAD)
+
+ci-status: ## Latest CI and Release runs on GitHub
+	@gh run list --workflow ci.yml --limit 5
+	@echo
+	@gh run list --workflow release.yml --limit 3
+
+ci-watch: ## Follow the latest CI run of the current branch until it ends (fails if CI fails)
+	@id=$$(gh run list --workflow ci.yml --branch $(BRANCH) --limit 1 --json databaseId --jq '.[0].databaseId'); \
+	  test -n "$$id" || { echo "No CI run for $(BRANCH)"; exit 1; }; \
+	  gh run watch $$id --exit-status
+
+ci-logs: ## Logs of the failed steps of the latest CI run
+	@id=$$(gh run list --workflow ci.yml --branch $(BRANCH) --limit 1 --json databaseId --jq '.[0].databaseId'); \
+	  gh run view $$id --log-failed
+
+release-status: ## Latest GitHub release and its installers
+	@gh release view --json tagName,isDraft,isPrerelease,publishedAt,assets \
+	  --jq '"\(.tagName)  draft=\(.isDraft) prerelease=\(.isPrerelease)  \(.publishedAt)", (.assets[] | "  \(.name)")'
+
+release: ## Tag and push a release: make release VERSION=0.3.0 (CI builds the installers)
+	@test -n "$(VERSION)" || { echo "Usage: make release VERSION=X.Y.Z[-N]"; exit 1; }
+	@test -z "$$(git status --porcelain)" || { echo "Working tree not clean"; exit 1; }
+	@test "$(BRANCH)" = main || { echo "Release from main only (on $(BRANCH))"; exit 1; }
+	git fetch origin main --quiet
+	@test "$$(git rev-parse HEAD)" = "$$(git rev-parse origin/main)" || { echo "HEAD is not origin/main: push or pull first"; exit 1; }
+	node -e "import('./scripts/stamp-version.mjs').then(m => m.parseTag(process.argv[1]))" v$(VERSION)
+	git tag v$(VERSION)
+	git push origin v$(VERSION)
+	@sleep 5; id=$$(gh run list --workflow release.yml --limit 1 --json databaseId --jq '.[0].databaseId'); \
+	  echo "Release run $$id: gh run watch $$id"

@@ -229,6 +229,12 @@ computer to your cloud provider. See [PRIVACY.md](PRIVACY.md).
 Prerequisites: [Rust](https://rustup.rs) (stable, ≥ 1.85), Node.js 22, and the
 [Tauri v2 system prerequisites](https://v2.tauri.app/start/prerequisites/) for your OS.
 
+The `Makefile` wraps the steps below (`make help` lists them): `make dev`, `make build` (app
+for this machine, no installer), `make installer` (`.dmg` on macOS, `.exe`/`.msi` on Windows,
+in `src-tauri/target/<triple>/release/bundle/`), `make check` (the CI checks), and for GitHub
+`make ci-status`, `make ci-watch`, `make ci-logs`, `make release-status` and
+`make release VERSION=X.Y.Z`. On Windows run `make` from Git Bash.
+
 ```bash
 npm ci
 ```
