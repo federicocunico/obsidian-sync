@@ -13,7 +13,7 @@ use crate::accounts::validate::ValidationReport;
 use crate::app_state::{AppCore, Boot};
 use crate::config::{self, store, PauseReason, Profile, ProfileKind, RemoteTarget, Vault};
 use crate::library::{self, LocalCheck};
-use crate::obsidian::{launch, registry, uri};
+use crate::obsidian::{launch, monitor, registry, uri};
 use crate::rclone::runner::{CancelHandle, Engine};
 use crate::sync::classify::{Preview, RunSummary};
 use crate::sync::coordinator::{
@@ -754,9 +754,28 @@ pub fn open_obsidian_now(app: &AppHandle, core: &AppCore, vault_id: &str) -> Res
         c.config_changed();
     }
     let installed = launch::obsidian_installed();
-    let registration = registry::check(&vault);
+    let mut registration = registry::check(&vault);
+    if installed && registration != registry::Registration::Registered {
+        // `obsidian://open?path=` fails ("Unable to find a vault") for a folder Obsidian does not
+        // list. Register it while Obsidian is closed; while it runs it would overwrite the file,
+        // so the user is asked to quit it or use "Open folder as vault".
+        if monitor::obsidian_running_now() {
+            registration = registry::Registration::NotRegistered;
+        } else {
+            match registry::register(&vault) {
+                Ok(()) => {
+                    log::info!("registered {vault} in Obsidian's vault list");
+                    registration = registry::Registration::Registered;
+                }
+                Err(e) => {
+                    log::warn!("could not register {vault} in Obsidian: {e}");
+                    registration = registry::Registration::NotRegistered;
+                }
+            }
+        }
+    }
     let mut opened = false;
-    if installed {
+    if installed && registration == registry::Registration::Registered {
         let link = uri::open_vault_uri(&vault);
         log::info!("opening {link}");
         app.opener()

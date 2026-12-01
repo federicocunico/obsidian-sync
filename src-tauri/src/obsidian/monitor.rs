@@ -98,6 +98,11 @@ impl ProcessSource for SysinfoSource {
     }
 }
 
+/// One-off check, outside the monitor loop: is Obsidian running right now?
+pub fn obsidian_running_now() -> bool {
+    SysinfoSource::default().obsidian_present()
+}
+
 /// Run the monitor loop on a blocking thread, calling `on` for every transition.
 pub fn spawn<S: ProcessSource>(
     mut src: S,

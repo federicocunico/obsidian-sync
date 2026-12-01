@@ -57,6 +57,8 @@ build: setup ## Release build of the app for the local platform, no installer
 installer: setup ## Installers for the local platform, copied to installers/ (macOS: .dmg, Windows: .exe + .msi)
 	@test -n "$(BUNDLES)" || { echo "No installer for $(TARGET): releases are macOS arm64 and Windows x64 only."; exit 1; }
 	rm -rf $(BUNDLE)
+	@# A mounted "Obsidian Manager" volume (a previous .dmg) makes the dmg step fail with "Resource busy".
+	@if [ -d "/Volumes/Obsidian Manager" ]; then hdiutil detach "/Volumes/Obsidian Manager" -force -quiet || true; fi
 	$(TAURI) build --target $(TARGET) --bundles $(BUNDLES)
 	@mkdir -p $(INSTALLERS)
 	@find $(BUNDLE) -maxdepth 2 -type f \( -name '*.dmg' -o -name '*.exe' -o -name '*.msi' \) -exec cp {} $(INSTALLERS)/ \;

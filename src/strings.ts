@@ -82,7 +82,7 @@ export const S = {
   obsidian: {
     notInstalled: "Obsidian is required to open your vault. Syncing keeps working without it.",
     download: "Download Obsidian",
-    notRegistered: "Obsidian has not opened this folder yet. In Obsidian choose “Open folder as vault” once for this path:",
+    notRegistered: "Obsidian does not know this vault yet, and it can only be added while Obsidian is closed. Quit Obsidian and choose Open in Obsidian again, or in Obsidian choose “Open folder as vault” for this path:",
     copy: "Copy path",
     copied: "Copied",
   },

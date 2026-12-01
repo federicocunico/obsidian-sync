@@ -288,10 +288,10 @@ Path normalization: `dunce::canonicalize`, which avoids `\\?\` prefixes, then st
   - Windows: read `HKCU`/`HKCR\obsidian\shell\open\command` with the `winreg` crate.
   - macOS: `open -Ra Obsidian`, where exit 0 means the app is resolvable.
   - If the handler is not found, the UI shows the "Obsidian not installed" guidance.
-- **Vault registry check (read-only):**
+- **Vault registry check and registration:**
   - macOS: `~/Library/Application Support/obsidian/obsidian.json`
   - Windows: `%APPDATA%\obsidian\obsidian.json`
-  - The launcher parses `vaults.*.path` and compares normalized paths. A missing entry triggers the "Open folder as vault once" guidance. The launcher never writes to this file, because Obsidian owns it and may rewrite it.
+  - The launcher parses `vaults.*.path` and compares normalized paths. `obsidian://open?path=` fails with "Unable to find a vault" for a folder not listed there, so a missing entry is added (`{"path", "ts"}` under a new 16-hex id) before opening, but only while Obsidian is not running: Obsidian reads the file at start and rewrites it from memory. The write keeps every other field, copies the old file to `obsidian.json.bak`, and replaces it atomically; a file that is not a JSON object is never replaced. While Obsidian runs, no link is sent and the guidance asks to quit Obsidian and retry, or to use "Open folder as vault".
 - **Process monitor:** a `sysinfo` refresh limited to process names, every 5 s, on a blocking thread.
   - Main-executable match: `Obsidian` on macOS, an exact name match that excludes `Obsidian Helper*`; `Obsidian.exe` on Windows, where any instance counts.
   - The state machine `Unknown → Running → AbsentOnce → Closed` requires two absent polls before reporting Closed.
