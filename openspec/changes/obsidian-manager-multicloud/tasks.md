@@ -73,6 +73,9 @@
 - [x] 8.3 Drop the macOS Intel build (user decision): release matrix, README, updater-ci delta; the update banner on an Intel Mac falls back to the release page. Verify with the update-check unit test
   - Nota: decisione dell'utente dopo che la build Intel della v0.2.1 non ha trovato runner GitHub.
 
+- [x] 8.4 Release from any pushed tag: the workflow writes the tag's version into the three manifests (`scripts/stamp-version.mjs`) instead of failing on a mismatch; tags must be vX.Y.Z or vX.Y.Z-N. Verify with the Vitest tests of the script and a dry run
+  - Nota: richiesta dell'utente dopo il fallimento della v0.2.1 per versione non aggiornata.
+
 ## Workflow follow-up
 
 - Archive `obsidian-gdrive-launcher` before archiving this change: the MODIFIED deltas need its specs in `openspec/specs/`.

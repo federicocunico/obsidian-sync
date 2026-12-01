@@ -272,8 +272,8 @@ classification, `accounts/` profiles, logins and validation, `library.rs` vault 
 
 ## Maintainers: releases
 
-Releases are built by `.github/workflows/release.yml` when a tag `v*` is pushed. It checks that
-the tag matches the version in all three manifests, builds the Windows (`.msi`, `.exe`) and macOS
+Releases are built by `.github/workflows/release.yml` when a tag `v*` is pushed. It takes the
+version from the tag, builds the Windows (`.msi`, `.exe`) and macOS
 Apple Silicon (`.dmg`) installers, uploads them to a **draft** release, and publishes the release only when
 every build succeeded. No repository secret is needed (only the automatic `GITHUB_TOKEN`): the
 app contains no OAuth secret and no update-signing key.
@@ -336,21 +336,23 @@ change the apps' redirect URIs.
 
 ### Cutting a release
 
-1. Bump the version in **all three** files to the same value: `package.json`,
-   `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json`. Run `cargo check` in `src-tauri` so
-   `Cargo.lock` follows, and commit.
-2. Tag and push:
+Push a tag; nothing else is needed:
 
-   ```bash
-   git tag v0.2.0 && git push origin v0.2.0
-   ```
+```bash
+git tag v0.3.0 && git push origin v0.3.0
+```
 
-3. Watch **Actions → Release**. When it finishes, the release contains the installers. Tags
-   with a `-` (e.g. `v0.3.0-rc.1`) are published as pre-releases, which the in-app update banner
-   ignores.
+The workflow writes the tag's version into `package.json`, `src-tauri/Cargo.toml` and
+`src-tauri/tauri.conf.json` before building (`scripts/stamp-version.mjs`), so the files in the
+repository do not have to be bumped first. Tags must be `vX.Y.Z`, or `vX.Y.Z-N` for a
+pre-release (published as a pre-release, which the in-app update banner ignores); other tags
+fail before anything is built. Watch **Actions → Release**: the release is published when the
+Windows and macOS builds have succeeded. If a build fails for an infrastructure reason (for
+example no macOS runner available), use **Re-run failed jobs** on that run. Installed apps show
+the new version within a day, or at next start.
 
-A mismatched tag fails the `verify` job before anything is built. Installed apps (including
-Obsidian GDrive Launcher 0.1) show the new version within a day, or at next start.
+Bumping the files in the repository as well is optional; it keeps the version shown by
+`npm run tauri dev` current.
 
 ### Bumping rclone
 

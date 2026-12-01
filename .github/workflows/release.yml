@@ -12,21 +12,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Tag matches the version in all manifests
-        run: |
-          tag="${GITHUB_REF_NAME#v}"
-          conf=$(node -p "require('./src-tauri/tauri.conf.json').version")
-          pkg=$(node -p "require('./package.json').version")
-          cargo=$(sed -n 's/^version = "\(.*\)"/\1/p' src-tauri/Cargo.toml | head -1)
-          echo "tag=$tag tauri.conf.json=$conf package.json=$pkg Cargo.toml=$cargo"
-          fail=0
-          for v in "$conf" "$pkg" "$cargo"; do
-            if [ "$v" != "$tag" ]; then fail=1; fi
-          done
-          if [ $fail -ne 0 ]; then
-            echo "::error::Version mismatch: tag v$tag but tauri.conf.json=$conf, package.json=$pkg, Cargo.toml=$cargo"
-            exit 1
-          fi
+      - name: Tag is a release version
+        # Any tag vX.Y.Z (or vX.Y.Z-N) is released as that version: the build jobs write it into
+        # the manifests, so they need no edit before tagging.
+        run: node -e "import('./scripts/stamp-version.mjs').then(m => console.log('version', m.parseTag(process.argv[1])))" "$GITHUB_REF_NAME"
 
   build:
     needs: verify
@@ -60,6 +49,9 @@ jobs:
           key: ${{ matrix.target }}
 
       - run: npm ci
+
+      - name: Version from the tag
+        run: node scripts/stamp-version.mjs "$GITHUB_REF_NAME"
 
       - name: Fetch pinned rclone for ${{ matrix.target }}
         run: node scripts/fetch-rclone.mjs --target ${{ matrix.target }}
