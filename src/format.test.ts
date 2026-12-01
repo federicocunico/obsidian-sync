@@ -14,7 +14,7 @@ const coord = (vaults: VaultStatus[], extra: Partial<CoordStatus> = {}): CoordSt
   vaults, ...extra,
 });
 const vault = (id: string, account = "acc", remote = `Obsidian/${id}`): Vault => ({
-  id, name: id, account_id: account, remote_path: remote, local_path: `/v/${id}`, interval_min: 5, extra_excludes: [],
+  id, name: id, account_id: account, remote_path: remote, local_path: `/v/${id}`, interval_min: 5, closed_interval_min: 5, extra_excludes: [],
 });
 const run = (o: RunSummary["outcome"]): RunSummary => ({
   id: "i", kind: "periodic", started_at: "2026-11-29T14:32:00Z", duration_ms: 1, outcome: o, cause: null,

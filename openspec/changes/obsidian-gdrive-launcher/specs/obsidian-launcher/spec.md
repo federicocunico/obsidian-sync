@@ -72,7 +72,7 @@ While the launcher runs, the system SHALL detect whether the Obsidian desktop ap
 - **THEN** no final sync is triggered by that gap
 
 ### Requirement: Periodic sync
-While automatic syncing is not paused, the system SHALL request a sync of each vault every configured interval while Obsidian is running, and every 30 minutes while it is not, counted from the end of the previous run.
+While automatic syncing is not paused, the system SHALL request a sync of each vault every configured "open" interval while Obsidian is running, and every configured "closed" interval while it is not (each 1–120 minutes per vault, default 5), counted from the end of the previous run.
 
 #### Scenario: Interval elapses
 - **GIVEN** Obsidian is running, the interval is 5 minutes, and the last sync ended at 10:00
@@ -80,7 +80,7 @@ While automatic syncing is not paused, the system SHALL request a sync of each v
 - **THEN** a sync is requested
 
 #### Scenario: Obsidian not running
-- **GIVEN** Obsidian has been closed and the final sync ended at 10:00
+- **GIVEN** Obsidian has been closed, the closed interval is 30 minutes, and the final sync ended at 10:00
 - **WHEN** the clock reaches 10:05
 - **THEN** no sync is requested
 - **WHEN** the clock reaches 10:30

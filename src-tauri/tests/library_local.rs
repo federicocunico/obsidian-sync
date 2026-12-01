@@ -59,6 +59,7 @@ fn vault(id: &str, local: &Path) -> Vault {
         remote_path: format!("Obsidian/{id}"),
         local_path: local.to_string_lossy().into(),
         interval_min: 5,
+        closed_interval_min: 5,
         extra_excludes: vec![],
     }
 }

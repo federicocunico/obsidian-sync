@@ -7,7 +7,7 @@ import type {
   UpdateInfo, ValidationReport, Vault,
 } from "./types";
 
-export interface VaultSettingsInput { name?: string; local_path?: string; interval_min?: number; extra_excludes?: string[] }
+export interface VaultSettingsInput { name?: string; local_path?: string; interval_min?: number; closed_interval_min?: number; extra_excludes?: string[] }
 export interface AddVaultInput { account_id: string; remote_path: string; name: string; local_path: string; create: boolean }
 
 export const api = {

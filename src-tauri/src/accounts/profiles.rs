@@ -558,6 +558,7 @@ mod tests {
             remote_path: remote.into(),
             local_path: format!("/local/{id}"),
             interval_min: 5,
+            closed_interval_min: crate::config::DEFAULT_CLOSED_INTERVAL_MIN,
             extra_excludes: vec![],
         }
     }

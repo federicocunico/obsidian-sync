@@ -78,11 +78,17 @@ pub fn start_coordinator(app: &AppHandle, core: &Arc<AppCore>) {
             }
         }),
         emit: Arc::new(move |ev| on_coord_event(&app2, ev)),
-        interval: Box::new(move |id| {
+        interval: Box::new(move |id, open| {
             let min = c1
                 .config()
                 .vault(id)
-                .map(|v| v.interval_min)
+                .map(|v| {
+                    if open {
+                        v.interval_min
+                    } else {
+                        v.closed_interval_min
+                    }
+                })
                 .unwrap_or(crate::config::DEFAULT_INTERVAL_MIN);
             Duration::from_secs(min as u64 * 60)
         }),

@@ -16,10 +16,6 @@ use super::classify::{Outcome, Preview, RunSummary};
 use crate::accounts::validate::ValidationReport;
 use crate::config::{PauseReason, State};
 
-/// Periodic sync of every vault while Obsidian is closed, so the local copy keeps up with
-/// changes made on other computers.
-pub const IDLE_INTERVAL: Duration = Duration::from_secs(30 * 60);
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SyncKind {
     PreLaunch,
@@ -215,14 +211,18 @@ type SaveStateFn = Box<dyn Fn(&str, &State) + Send + Sync>;
 type FingerprintFn = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 /// What the coordinator needs from the rest of the app.
+/// `(vault, obsidian_open) -> interval`.
+pub type IntervalFn = Box<dyn Fn(&str, bool) -> Duration + Send + Sync>;
+
 pub struct Hooks {
     /// The library's vault ids, last used first.
     pub vaults: Box<dyn Fn() -> Vec<VaultId> + Send + Sync>,
     pub load_state: Box<dyn Fn(&str) -> State + Send + Sync>,
     pub save_state: SaveStateFn,
     pub emit: Arc<dyn Fn(CoordEvent) + Send + Sync>,
-    /// A vault's current interval (re-read on every scheduling decision).
-    pub interval: Box<dyn Fn(&str) -> Duration + Send + Sync>,
+    /// A vault's current interval while Obsidian is open (`true`) or closed (`false`), re-read
+    /// on every scheduling decision.
+    pub interval: IntervalFn,
     /// A vault's current baseline fingerprint (`None` = vault or account missing).
     pub fingerprint: FingerprintFn,
 }
@@ -810,18 +810,15 @@ impl<E: Executor, C: Clock> Inner<E, C> {
     }
 
     /// Next periodic deadline of a vault, unless it is paused: its interval after the end of its
-    /// last run while Obsidian runs (or its failed final sync awaits retry), `IDLE_INTERVAL`
-    /// while Obsidian is closed, so the local copy keeps up with other computers.
+    /// last run: the "open" interval while Obsidian runs (or its failed final sync awaits
+    /// retry), the "closed" one otherwise, so the local copy keeps up with other computers.
     fn next_deadline(&self, id: &str) -> Option<SystemTime> {
         let rt = self.vaults.get(id)?;
         if rt.state.paused.is_some() || !rt.initialized || self.quitting {
             return None;
         }
-        let every = if self.obsidian_running || rt.final_retry_pending {
-            (self.hooks.interval)(id)
-        } else {
-            IDLE_INTERVAL
-        };
+        let open = self.obsidian_running || rt.final_retry_pending;
+        let every = (self.hooks.interval)(id, open);
         Some(rt.last_run_end? + every)
     }
 
@@ -879,6 +876,9 @@ impl<E: Executor, C: Clock> Inner<E, C> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Interval of every vault while Obsidian is closed, in these tests.
+    const CLOSED_INTERVAL: Duration = Duration::from_secs(30 * 60);
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn summary(job: &Job, outcome: Outcome) -> RunSummary {
@@ -1046,7 +1046,13 @@ mod tests {
                 s2.lock().unwrap().insert(id.to_string(), s.clone());
             }),
             emit: Arc::new(move |e| e2.lock().unwrap().push(e)),
-            interval: Box::new(move |id| i2.lock().unwrap()[id]),
+            interval: Box::new(move |id, open| {
+                if open {
+                    i2.lock().unwrap()[id]
+                } else {
+                    CLOSED_INTERVAL
+                }
+            }),
             fingerprint: Box::new(|_| Some("fp".into())),
         };
         let h = spawn(
@@ -1291,8 +1297,8 @@ mod tests {
         let r = rig(true, initialized_state());
         r.h.request(sync("v", SyncKind::PreLaunch)).await;
         settle().await;
-        // Obsidian closed: one sync every IDLE_INTERVAL.
-        r.clock.advance(IDLE_INTERVAL - Duration::from_secs(1));
+        // Obsidian closed: one sync every closed interval.
+        r.clock.advance(CLOSED_INTERVAL - Duration::from_secs(1));
         settle().await;
         assert_eq!(r.fake.log().len(), 2);
         r.clock.advance(Duration::from_secs(1));
@@ -1346,8 +1352,8 @@ mod tests {
             ]
         );
         assert!(!r.h.status().vault("v").unwrap().final_retry_pending);
-        // Retry done: back to the idle interval.
-        r.clock.advance(IDLE_INTERVAL - Duration::from_secs(1));
+        // Retry done: back to the closed interval.
+        r.clock.advance(CLOSED_INTERVAL - Duration::from_secs(1));
         settle().await;
         assert_eq!(r.fake.log().len(), 4);
         r.clock.advance(Duration::from_secs(1));

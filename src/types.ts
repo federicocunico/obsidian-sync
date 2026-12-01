@@ -66,7 +66,7 @@ export interface Account extends Profile { vaults: string[] }
 
 export interface Vault {
   id: string; name: string; account_id: string; remote_path: string; local_path: string;
-  interval_min: number; extra_excludes: string[];
+  interval_min: number; closed_interval_min: number; extra_excludes: string[];
 }
 export interface Config { schema_version: number; accounts: Profile[]; vaults: Vault[]; last_used_vault: string | null }
 

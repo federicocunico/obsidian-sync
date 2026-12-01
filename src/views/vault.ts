@@ -16,7 +16,7 @@ export function vaultView(root: HTMLElement, params: URLSearchParams): View {
   let note: string | null = null;
   let formError: string | null = null;
   // Form state survives re-renders from status events.
-  let form: { interval: string; excludes: string; local: string } | null = null;
+  let form: { interval: string; closed: string; excludes: string; local: string } | null = null;
 
   async function act(f: () => Promise<void>) {
     busy = true;
@@ -120,15 +120,18 @@ export function vaultView(root: HTMLElement, params: URLSearchParams): View {
   }
 
   function settings(v: Vault): HTMLElement {
-    form ??= { interval: String(v.interval_min), excludes: v.extra_excludes.join("\n"), local: v.local_path };
+    form ??= { interval: String(v.interval_min), closed: String(v.closed_interval_min), excludes: v.extra_excludes.join("\n"), local: v.local_path };
     const f = form;
     const interval = h("input", { type: "number", id: "vs-interval", min: "1", max: "120", value: f.interval, oninput: (e: Event) => { f.interval = (e.target as HTMLInputElement).value; } });
+    const closed = h("input", { type: "number", id: "vs-closed", min: "1", max: "120", value: f.closed, oninput: (e: Event) => { f.closed = (e.target as HTMLInputElement).value; } });
     const ex = h("textarea", { id: "vs-ex", rows: "3", oninput: (e: Event) => { f.excludes = (e.target as HTMLTextAreaElement).value; } }, f.excludes);
     const provider = S.provider[accountById(v.account_id)?.kind ?? "dropbox_oauth"];
     return h("section", { class: "settings card" },
       h("h2", {}, "Settings"),
       h("label", { for: "vs-interval", class: "field-label" }, "Sync every"),
       h("div", { class: "row nowrap" }, interval, h("span", { class: "small" }, "minutes while Obsidian is open")),
+      h("label", { for: "vs-closed", class: "field-label" }, "Sync every"),
+      h("div", { class: "row nowrap" }, closed, h("span", { class: "small" }, "minutes while Obsidian is closed")),
       h("label", { for: "vs-ex", class: "field-label" }, "Don’t sync these files"),
       ex,
       h("p", { class: "muted small" }, "Always skipped: workspace files, .trash, .DS_Store, Thumbs.db. Changing this list asks for a quick resync of this vault."),
@@ -153,8 +156,9 @@ export function vaultView(root: HTMLElement, params: URLSearchParams): View {
         }, "danger-link", busy),
         button("Save", () => {
           const iv = parseInterval(f.interval);
-          if (!iv.ok) {
-            formError = iv.error;
+          const cv = parseInterval(f.closed);
+          if (!iv.ok || !cv.ok) {
+            formError = !iv.ok ? iv.error : !cv.ok ? cv.error : null;
             render();
             return;
           }
@@ -162,6 +166,7 @@ export function vaultView(root: HTMLElement, params: URLSearchParams): View {
           void act(async () => {
             const r = await api.saveVaultSettings(v.id, {
               interval_min: iv.value,
+              closed_interval_min: cv.value,
               extra_excludes: parseExcludes(f.excludes),
               local_path: f.local !== v.local_path ? f.local : undefined,
             });

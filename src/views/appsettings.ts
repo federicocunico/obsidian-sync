@@ -26,7 +26,7 @@ export function appSettingsView(root: HTMLElement): View {
       st.engine_error ? banner("error", st.engine_error) : null,
       h("section", { class: "card" },
         h("h2", {}, "Per-vault settings"),
-        h("p", { class: "small" }, "The sync interval, excluded files and the local folder are set for each vault: open a vault card’s ⋯ menu → Settings.")),
+        h("p", { class: "small" }, "The sync intervals (Obsidian open and closed), excluded files and the local folder are set for each vault: open a vault card’s ⋯ menu → Settings.")),
       h("div", { class: "row" },
         button("Hide window", () => void api.hideWindow()),
         button("Quit Obsidian Manager", () => {

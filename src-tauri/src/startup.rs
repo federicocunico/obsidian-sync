@@ -137,6 +137,7 @@ mod tests {
             remote_path: format!("Obsidian/{id}"),
             local_path: format!("/v/{id}"),
             interval_min: 5,
+            closed_interval_min: crate::config::DEFAULT_CLOSED_INTERVAL_MIN,
             extra_excludes: vec![],
         }
     }

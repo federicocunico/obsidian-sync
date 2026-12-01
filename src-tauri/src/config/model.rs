@@ -8,6 +8,8 @@ pub const CONFIG_SCHEMA_VERSION: u32 = 2;
 pub const STATE_SCHEMA_VERSION: u32 = 1;
 
 pub const DEFAULT_INTERVAL_MIN: u32 = 5;
+/// Sync interval while Obsidian is closed.
+pub const DEFAULT_CLOSED_INTERVAL_MIN: u32 = 5;
 pub const MIN_INTERVAL_MIN: u32 = 1;
 pub const MAX_INTERVAL_MIN: u32 = 120;
 
@@ -72,14 +74,22 @@ pub struct Vault {
     pub remote_path: String,
     /// Absolute, normalized native path.
     pub local_path: String,
+    /// Sync interval while Obsidian runs.
     #[serde(default = "default_interval")]
     pub interval_min: u32,
+    /// Sync interval while Obsidian is closed.
+    #[serde(default = "default_closed_interval")]
+    pub closed_interval_min: u32,
     #[serde(default)]
     pub extra_excludes: Vec<String>,
 }
 
 fn default_interval() -> u32 {
     DEFAULT_INTERVAL_MIN
+}
+
+fn default_closed_interval() -> u32 {
+    DEFAULT_CLOSED_INTERVAL_MIN
 }
 
 fn default_root() -> RemoteTarget {
@@ -375,6 +385,7 @@ mod tests {
                 remote_path: "Obsidian/Lavoro".into(),
                 local_path: "/v".into(),
                 interval_min: 5,
+                closed_interval_min: 5,
                 extra_excludes: vec![],
             }],
             ..Config::default()

@@ -14,8 +14,8 @@ on Apple Silicon (M1 and later). Intel Macs are not supported.
 - **Open in Obsidian:** the vault is downloaded to a local folder (default
   `Documents/Obsidian/<vault name>`), then Obsidian opens on it.
 - **Keep it synced:** before Obsidian opens, every few minutes while it runs, once more when you
-  quit it, and every 30 minutes while it is closed. Each vault has its own interval (while
-  Obsidian runs) and excluded files.
+  quit it, and every few minutes while it is closed (5 by default). Each vault has its own two
+  intervals (Obsidian open, Obsidian closed) and excluded files.
 - **Drop files onto a vault** (any size up to the provider's limit) to copy them in; they upload
   with the next sync.
 

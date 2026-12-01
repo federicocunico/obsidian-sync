@@ -126,6 +126,7 @@ pub struct SettingsInput {
     pub name: Option<String>,
     pub local_path: Option<String>,
     pub interval_min: Option<i64>,
+    pub closed_interval_min: Option<i64>,
     pub extra_excludes: Option<Vec<String>>,
 }
 
@@ -158,6 +159,9 @@ pub async fn save_vault_settings(
     }
     if let Some(i) = input.interval_min {
         v.interval_min = config::validate_interval(i)?;
+    }
+    if let Some(i) = input.closed_interval_min {
+        v.closed_interval_min = config::validate_interval(i)?;
     }
     if let Some(x) = input.extra_excludes {
         let mut clean = Vec::new();

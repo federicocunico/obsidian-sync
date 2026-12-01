@@ -170,6 +170,7 @@ pub fn add_vault(
         remote_path,
         local_path: local.path.clone(),
         interval_min: DEFAULT_INTERVAL_MIN,
+        closed_interval_min: crate::config::DEFAULT_CLOSED_INTERVAL_MIN,
         extra_excludes: vec![],
     };
     cfg.vaults.push(vault.clone());

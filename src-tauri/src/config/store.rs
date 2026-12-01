@@ -282,6 +282,7 @@ mod tests {
                 remote_path: "Obsidian/My Vault".into(),
                 local_path: "/Users/me/My Vault".into(),
                 interval_min: 7,
+                closed_interval_min: crate::config::DEFAULT_CLOSED_INTERVAL_MIN,
                 extra_excludes: vec!["*.pdf".into()],
             }],
             last_used_vault: Some("v1".into()),
