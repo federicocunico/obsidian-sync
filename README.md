@@ -288,30 +288,44 @@ One-time setup, free:
 
 **Dropbox**
 
-1. Open [dropbox.com/developers/apps](https://www.dropbox.com/developers/apps) → **Create app**.
+1. Open [dropbox.com/developers/apps/create](https://www.dropbox.com/developers/apps/create).
 2. **Scoped access**, access type **Full Dropbox**, name `Obsidian Manager` (the name cannot
    contain "Dropbox" and cannot be changed after production approval).
-3. **Settings**: add the redirect URI `http://localhost:53682/`. Leave "Allow public clients
-   (Implicit Grant & PKCE)" enabled. Set the privacy policy URL to this repository's
-   `PRIVACY.md`.
+3. **Settings**: under **OAuth 2 → Redirect URIs** add exactly `http://localhost:53682/`. If the
+   page shows **Allow public clients (Implicit Grant & PKCE)**, set it to **Allow**.
 4. **Permissions**: enable `files.metadata.read`, `files.metadata.write`, `files.content.read`,
    `files.content.write` and `account_info.read`, then **Submit**.
 5. Copy the **App key** (not the secret) into the repository variable `DROPBOX_APP_KEY`.
 6. The app starts in *development* status (up to 500 users). When the dashboard shows about 40
-   linked users, click **Apply for production**: after 50 users Dropbox gives two weeks before it
-   blocks new logins until approval.
+   linked users, click **Apply for production** (it asks for the privacy policy URL: this
+   repository's `PRIVACY.md`): after 50 users Dropbox gives two weeks before it blocks new
+   logins until approval.
+
+To try a registration before a release, build locally with the ID in the environment, e.g.
+`DROPBOX_APP_KEY=… ONEDRIVE_CLIENT_ID=… npm run tauri dev`.
 
 **Microsoft (OneDrive, personal accounts)**
 
-1. Open [entra.microsoft.com](https://entra.microsoft.com) → **App registrations** → **New
-   registration**. If you have no directory yet, create a free one when prompted.
+Since June 2024 Microsoft registers apps only inside a directory (an Entra ID tenant); a
+personal Microsoft account alone is not enough. If you have none, create a free Azure account
+at [azure.microsoft.com/free](https://azure.microsoft.com/free) with your personal account: it
+creates a "Default Directory". Microsoft may ask for a card to verify identity; registering an
+app is free and does not need a paid subscription.
+
+1. Open [App registrations](https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade)
+   in the Microsoft Entra admin center (or the same page in the
+   [Azure portal](https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade))
+   → **New registration**.
 2. Name `Obsidian Manager`; supported account types **Personal Microsoft accounts only**;
-   redirect URI platform **Public client/native (mobile & desktop)** with `http://localhost`.
-3. **Authentication**: set **Allow public client flows** to **Yes**. Create no client secret.
-4. **API permissions**: Microsoft Graph delegated `Files.ReadWrite`, `User.Read`,
-   `offline_access`.
+   redirect URI platform **Public client/native (mobile & desktop)** with
+   `http://localhost:53682/` (exactly what the app sends).
+3. Create **no** client secret. Leave **Authentication → Allow public client flows** at its
+   default; if a login fails with `AADSTS7000218`, set it to **Yes**.
+4. **API permissions → Add a permission → Microsoft Graph → Delegated**: `Files.ReadWrite`,
+   `User.Read`, `offline_access`. No admin consent is needed: each user consents at login.
 5. **Branding & properties**: privacy statement URL → this repository's `PRIVACY.md`.
-6. Copy the **Application (client) ID** into the repository variable `ONEDRIVE_CLIENT_ID`.
+6. Copy the **Application (client) ID** from **Overview** into the repository variable
+   `ONEDRIVE_CLIENT_ID`.
 
 Keep both developer accounts protected with two-step verification: whoever controls them can
 change the apps' redirect URIs.
