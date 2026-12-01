@@ -23,7 +23,9 @@ jobs:
       fail-fast: true
       matrix:
         include:
-          - os: macos-latest
+          # Built on an Intel runner, cross-compiled for Apple Silicon: arm64 runners are often
+          # unavailable (the job is cancelled after 15 minutes in the queue).
+          - os: macos-26-intel
             target: aarch64-apple-darwin
           - os: windows-latest
             target: x86_64-pc-windows-msvc
