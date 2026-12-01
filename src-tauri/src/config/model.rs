@@ -1,9 +1,10 @@
-//! `config.json` and `state.json` types (design D2).
+//! `config.json` (schema v2: accounts and vaults) and per-vault `state.json` types
+//! (obsidian-manager-multicloud design D1).
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-pub const CONFIG_SCHEMA_VERSION: u32 = 1;
+pub const CONFIG_SCHEMA_VERSION: u32 = 2;
 pub const STATE_SCHEMA_VERSION: u32 = 1;
 
 pub const DEFAULT_INTERVAL_MIN: u32 = 5;
@@ -13,33 +14,79 @@ pub const MAX_INTERVAL_MIN: u32 = 120;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Config {
     pub schema_version: u32,
+    /// Connected accounts (called profiles in code).
     #[serde(default)]
-    pub vault: Option<VaultBinding>,
+    pub accounts: Vec<Profile>,
+    /// The vault library.
     #[serde(default)]
-    pub sync: SyncSettings,
+    pub vaults: Vec<Vault>,
     #[serde(default)]
-    pub profiles: Vec<Profile>,
+    pub last_used_vault: Option<String>,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
             schema_version: CONFIG_SCHEMA_VERSION,
-            vault: None,
-            sync: SyncSettings::default(),
-            profiles: Vec::new(),
+            accounts: Vec::new(),
+            vaults: Vec::new(),
+            last_used_vault: None,
         }
     }
 }
 
-/// The single vault and the profile it is bound to.
+impl Config {
+    pub fn vault(&self, id: &str) -> Option<&Vault> {
+        self.vaults.iter().find(|v| v.id == id)
+    }
+    pub fn vault_mut(&mut self, id: &str) -> Option<&mut Vault> {
+        self.vaults.iter_mut().find(|v| v.id == id)
+    }
+    pub fn account(&self, id: &str) -> Option<&Profile> {
+        self.accounts.iter().find(|p| p.id == id)
+    }
+    pub fn account_mut(&mut self, id: &str) -> Option<&mut Profile> {
+        self.accounts.iter_mut().find(|p| p.id == id)
+    }
+    /// Remote folder of a vault as a target (the account's root folder ID, if any, plus the
+    /// vault's path), or `None` when its account is missing.
+    pub fn vault_target(&self, vault: &Vault) -> Option<RemoteTarget> {
+        let acc = self.account(&vault.account_id)?;
+        Some(RemoteTarget {
+            folder_id: acc.root.folder_id.clone(),
+            path: vault.remote_path.clone(),
+        })
+    }
+}
+
+pub const DEFAULT_ROOT_PATH: &str = "Obsidian";
+
+/// One vault of the library (vault-library spec).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct VaultBinding {
+pub struct Vault {
+    pub id: String,
+    pub name: String,
+    pub account_id: String,
+    /// Path of the vault folder on the account, relative to the account base (for a Drive
+    /// Service Account, relative to its root folder ID). `/` separators, no leading slash.
+    pub remote_path: String,
     /// Absolute, normalized native path.
-    pub path: String,
-    pub profile_id: String,
-    /// Remote folder on the bound profile.
-    pub remote_target: RemoteTarget,
+    pub local_path: String,
+    #[serde(default = "default_interval")]
+    pub interval_min: u32,
+    #[serde(default)]
+    pub extra_excludes: Vec<String>,
+}
+
+fn default_interval() -> u32 {
+    DEFAULT_INTERVAL_MIN
+}
+
+fn default_root() -> RemoteTarget {
+    RemoteTarget {
+        folder_id: None,
+        path: DEFAULT_ROOT_PATH.into(),
+    }
 }
 
 /// Where the vault lives on the remote.
@@ -64,22 +111,6 @@ impl RemoteTarget {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SyncSettings {
-    pub interval_min: u32,
-    #[serde(default)]
-    pub extra_excludes: Vec<String>,
-}
-
-impl Default for SyncSettings {
-    fn default() -> Self {
-        Self {
-            interval_min: DEFAULT_INTERVAL_MIN,
-            extra_excludes: Vec::new(),
-        }
-    }
-}
-
 pub fn validate_interval(min: i64) -> Result<u32, String> {
     if (MIN_INTERVAL_MIN as i64..=MAX_INTERVAL_MIN as i64).contains(&min) {
         Ok(min as u32)
@@ -96,16 +127,43 @@ pub enum ProfileKind {
     DriveServiceAccount,
     DriveOauth,
     DropboxOauth,
+    /// OneDrive, personal Microsoft accounts only.
+    OnedrivePersonal,
+    /// MEGA with email and password (experimental).
+    Mega,
 }
 
 impl ProfileKind {
     pub fn is_oauth(self) -> bool {
-        matches!(self, ProfileKind::DriveOauth | ProfileKind::DropboxOauth)
+        matches!(
+            self,
+            ProfileKind::DriveOauth | ProfileKind::DropboxOauth | ProfileKind::OnedrivePersonal
+        )
     }
     pub fn rclone_backend(self) -> &'static str {
         match self {
             ProfileKind::DriveServiceAccount | ProfileKind::DriveOauth => "drive",
             ProfileKind::DropboxOauth => "dropbox",
+            ProfileKind::OnedrivePersonal => "onedrive",
+            ProfileKind::Mega => "mega",
+        }
+    }
+    /// Provider tier shown in "Connect an account" (remote-accounts spec).
+    pub fn tier(self) -> &'static str {
+        match self {
+            ProfileKind::DropboxOauth | ProfileKind::OnedrivePersonal => "main",
+            ProfileKind::DriveOauth | ProfileKind::DriveServiceAccount => "advanced",
+            ProfileKind::Mega => "experimental",
+        }
+    }
+    /// Largest single file the provider accepts, in bytes (design D6).
+    pub fn max_file_bytes(self) -> Option<u64> {
+        const GB: u64 = 1_000_000_000;
+        match self {
+            ProfileKind::DropboxOauth => Some(2 * 1024 * 1024 * 1024 * 1024),
+            ProfileKind::OnedrivePersonal => Some(250 * GB),
+            ProfileKind::DriveOauth | ProfileKind::DriveServiceAccount => Some(5 * 1000 * GB),
+            ProfileKind::Mega => None,
         }
     }
     /// Google Drive scope. User login uses `drive.file`: the launcher only sees the files it
@@ -115,7 +173,16 @@ impl ProfileKind {
         match self {
             ProfileKind::DriveServiceAccount => Some("drive"),
             ProfileKind::DriveOauth => Some("drive.file"),
-            ProfileKind::DropboxOauth => None,
+            _ => None,
+        }
+    }
+    /// The provider alone, e.g. "Google Drive" for both Drive kinds.
+    pub fn provider_name(self) -> &'static str {
+        match self {
+            ProfileKind::DriveServiceAccount | ProfileKind::DriveOauth => "Google Drive",
+            ProfileKind::DropboxOauth => "Dropbox",
+            ProfileKind::OnedrivePersonal => "OneDrive",
+            ProfileKind::Mega => "MEGA",
         }
     }
     pub fn display_name(self) -> &'static str {
@@ -123,11 +190,13 @@ impl ProfileKind {
             ProfileKind::DriveServiceAccount => "Google Drive – Service Account",
             ProfileKind::DriveOauth => "Google Drive – user login",
             ProfileKind::DropboxOauth => "Dropbox",
+            ProfileKind::OnedrivePersonal => "OneDrive",
+            ProfileKind::Mega => "MEGA",
         }
     }
 }
 
-/// Non-secret account profile data. Secrets live in `credentials/` and `rclone.conf`.
+/// A connected account (non-secret data). Secrets live in `credentials/` and `rclone.conf`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Profile {
     pub id: String,
@@ -145,11 +214,18 @@ pub struct Profile {
     /// Account identity reported after login, when the provider exposes it.
     #[serde(default)]
     pub identity: Option<String>,
-    /// Remote folder this account is set up to sync with. Copied into the vault binding when
-    /// the profile is bound. Changing it clears `validated_at`.
+    /// The account's vault root (vault-browser spec): default `/Obsidian`. For a Drive Service
+    /// Account, `folder_id` is the shared folder and becomes `root_folder_id`.
+    #[serde(default = "default_root")]
+    pub root: RemoteTarget,
+    /// OneDrive: the drive to use (from `/me/drive` after login).
     #[serde(default)]
-    pub target: Option<RemoteTarget>,
-    /// RFC 3339 timestamp of the last fully passing validation of `target`.
+    pub drive_id: Option<String>,
+    /// The token was issued to the app's public client (in-app PKCE login). Accounts imported
+    /// from v0.1 keep rclone's own client, which issued their token.
+    #[serde(default)]
+    pub app_client: bool,
+    /// RFC 3339 timestamp of the last fully passing validation against the root.
     #[serde(default)]
     pub validated_at: Option<String>,
 }
@@ -213,8 +289,8 @@ impl State {
     }
 }
 
-/// Baseline fingerprint (design D2):
-/// `sha256(normalized vault path ‖ profile id ‖ remote target ‖ sha256(filters.txt))`.
+/// Baseline fingerprint of one vault:
+/// `sha256(normalized local path ‖ account id ‖ remote target ‖ sha256(filters file))`.
 pub fn baseline_fingerprint(
     vault_path: &str,
     profile_id: &str,
@@ -269,24 +345,72 @@ mod tests {
     #[test]
     fn fingerprint_ignores_interval() {
         // The interval is not an input of the fingerprint at all; prove it via the config path.
-        let mut c = Config {
-            vault: Some(VaultBinding {
-                path: "/v".into(),
-                profile_id: "p".into(),
-                remote_target: RemoteTarget::default(),
-            }),
-            ..Config::default()
-        };
-        let a = config_fingerprint(&c, "- x\n");
-        c.sync.interval_min = 15;
-        let b = config_fingerprint(&c, "- x\n");
-        assert_eq!(a, b);
+        let mut c = sample();
+        let a = vault_fingerprint(&c, "- x\n");
+        c.vaults[0].interval_min = 15;
+        assert_eq!(a, vault_fingerprint(&c, "- x\n"));
+        c.vaults[0].remote_path = "Obsidian/Other".into();
+        assert_ne!(a, vault_fingerprint(&c, "- x\n"));
     }
 
-    fn config_fingerprint(c: &Config, filters: &str) -> Option<String> {
-        c.vault
-            .as_ref()
-            .map(|v| baseline_fingerprint(&v.path, &v.profile_id, &v.remote_target, filters))
+    fn sample() -> Config {
+        Config {
+            accounts: vec![Profile {
+                id: "a".into(),
+                label: "A".into(),
+                kind: ProfileKind::DropboxOauth,
+                client_email: None,
+                shared_drive_id: None,
+                custom_client: false,
+                identity: None,
+                root: default_root(),
+                drive_id: None,
+                app_client: false,
+                validated_at: None,
+            }],
+            vaults: vec![Vault {
+                id: "v".into(),
+                name: "Lavoro".into(),
+                account_id: "a".into(),
+                remote_path: "Obsidian/Lavoro".into(),
+                local_path: "/v".into(),
+                interval_min: 5,
+                extra_excludes: vec![],
+            }],
+            ..Config::default()
+        }
+    }
+
+    fn vault_fingerprint(c: &Config, filters: &str) -> String {
+        let v = &c.vaults[0];
+        baseline_fingerprint(
+            &v.local_path,
+            &v.account_id,
+            &c.vault_target(v).unwrap(),
+            filters,
+        )
+    }
+
+    #[test]
+    fn defaults_and_lookups() {
+        let c = sample();
+        assert_eq!(c.accounts[0].root.path, "Obsidian");
+        assert_eq!(c.vault("v").unwrap().name, "Lavoro");
+        assert!(c.vault("nope").is_none());
+        let v: Vault = serde_json::from_str(
+            r#"{"id":"x","name":"N","account_id":"a","remote_path":"Obsidian/N","local_path":"/n"}"#,
+        )
+        .unwrap();
+        assert_eq!(v.interval_min, DEFAULT_INTERVAL_MIN);
+        let p: Profile =
+            serde_json::from_str(r#"{"id":"a","label":"A","kind":"onedrive_personal"}"#).unwrap();
+        assert_eq!(p.root, default_root());
+        assert_eq!(p.kind.tier(), "main");
+        assert_eq!(ProfileKind::Mega.tier(), "experimental");
+        assert_eq!(
+            ProfileKind::OnedrivePersonal.max_file_bytes(),
+            Some(250_000_000_000)
+        );
     }
 
     #[test]

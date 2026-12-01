@@ -562,7 +562,9 @@ mod tests {
             shared_drive_id: None,
             custom_client: false,
             identity: None,
-            target: None,
+            root: Default::default(),
+            drive_id: None,
+            app_client: false,
             validated_at: None,
         }
     }

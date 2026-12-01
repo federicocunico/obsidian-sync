@@ -62,7 +62,9 @@ All browser logins share one mechanism: a loopback listener on `127.0.0.1:53682`
 - **Google Drive (advanced).** Unchanged from v0.1: the user's own client, `drive.file`, and `rclone authorize` with the base64 blob.
 - **MEGA (experimental).** The user enters email and password. The password is stored with `rclone obscure` in the user-only `rclone.conf` and is never logged. The optional 2FA code is passed only for the connection check.
 
-Spike results decide one implementation detail:
+**Spike S1/S2, partial result (no account needed):** the consent URLs that rclone v1.76 `authorize` generates for Dropbox and OneDrive, with a custom `client_id`, contain **no `code_challenge`**. rclone therefore does not use PKCE for these backends. It also requests broad scopes by default: OneDrive `Files.ReadWrite.All Sites.Read.All …`, Dropbox `sharing.write …`. A secret-less app cannot complete the code exchange through rclone, so **the app runs the PKCE flow itself** (the fallback below). Still to verify with real accounts: whether rclone's own refresh works with an empty secret during long runs.
+
+Original plan, kept for reference — spike results decide one implementation detail:
 - **S1/S2:** if rclone v1.76 can do the PKCE login and the refresh with an empty client secret for these app IDs, `rclone authorize` is reused.
 - Otherwise the app runs the PKCE flow itself. It then refreshes the token under the engine lock before each run, when expiry is within 5 minutes, and writes it back. rclone never needs to refresh it within a run.
 
@@ -110,6 +112,8 @@ Spike results decide one implementation detail:
 - Listing file names depend only on the local and remote path strings, which stay the same. The import is a copy: the old files stay, so going back to v0.1 keeps working. A failed import changes nothing and falls back to the first-run flow, as the app-identity spec requires.
 
 ### D9. UI
+
+Mockups (Artifact "Design" canvas, private to the maintainer): https://claude.ai/artifact/T7qJ2PUmgwsyH5EziMsxHn — welcome and connect account, library, vault browser, open vault, vault settings and recovery, tray menu, app icon.
 
 The library, browser, connect-account, vault-settings and recovery screens follow mockups made with the Artifact "Design" type and approved before the UI tasks start. The frontend stays vanilla TS with the existing typed IPC layer. New commands:
 - accounts: `list_accounts`, `connect_account`, `set_account_root`, `disconnect_account`;

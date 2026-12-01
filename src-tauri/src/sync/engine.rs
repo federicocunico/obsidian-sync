@@ -9,7 +9,9 @@ use super::accumulator::{Accumulator, Phase};
 use super::classify::{
     classify, Classification, Outcome, PostScan, Preview, RunSummary, Termination,
 };
-use super::coordinator::{ExecCtx, Executor, Job, JobResult, Progress, Rejection};
+use super::coordinator::{
+    ExecCtx, Executor, Job, JobResult, ListArgs, Progress, Rejection, RemoteEntry,
+};
 use super::preflight::{self, Hazard, ScanOptions};
 use super::runs::RunLog;
 use crate::accounts::validate::{self, StepResult, ValidateContext};
@@ -30,10 +32,22 @@ pub struct SyncContext {
     /// Default + user exclusion patterns (for the hazard scan and file counts).
     pub excludes: Vec<String>,
     pub windows: bool,
+    /// Provider file size limit and its name: bigger files are skipped and reported.
+    pub max_file: Option<(u64, String)>,
+}
+
+/// What a remote listing needs.
+#[derive(Debug, Clone)]
+pub struct ListContext {
+    /// `p_<id>:<path>` of the folder to list.
+    pub remote: String,
+    /// The listed folder, relative to the account base (prefix of the returned paths).
+    pub base: String,
 }
 
 pub trait ContextProvider: Send + Sync + 'static {
-    fn sync_context(&self) -> Result<SyncContext, Rejection>;
+    fn sync_context(&self, vault_id: &str) -> Result<SyncContext, Rejection>;
+    fn list_context(&self, args: &ListArgs) -> Result<ListContext, Rejection>;
     fn validate_context(
         &self,
         args: &super::coordinator::ValidateArgs,
@@ -71,26 +85,35 @@ impl<E: Engine, P: ContextProvider> Executor for EngineExecutor<E, P> {
                     JobResult::Rejected(Rejection::NotConfigured)
                 }
             },
-            Job::Sync(_) | Job::Resync | Job::ForceDeletions | Job::Preview { .. } => {
-                let sctx = match self.provider.sync_context() {
+            Job::List(a) => match self.provider.list_context(a) {
+                Ok(lctx) => JobResult::Listing(list_remote(&*self.engine, &lctx, ctx).await),
+                Err(r) => JobResult::Rejected(r),
+            },
+            Job::Sync(..) | Job::Resync(_) | Job::ForceDeletions(_) | Job::Preview { .. } => {
+                let vault = job.vault().unwrap_or_default().to_string();
+                let sctx = match self.provider.sync_context(&vault) {
                     Ok(c) => c,
                     Err(r) => return JobResult::Rejected(r),
                 };
                 let opts = match job {
-                    Job::Resync => BisyncOpts {
+                    Job::Resync(_) => BisyncOpts {
                         resync: true,
                         ..Default::default()
                     },
-                    Job::ForceDeletions => BisyncOpts {
+                    Job::ForceDeletions(_) => BisyncOpts {
                         force: true,
                         ..Default::default()
                     },
-                    Job::Preview { resync } => BisyncOpts {
+                    Job::Preview { resync, .. } => BisyncOpts {
                         resync,
                         dry_run: true,
-                        force: false,
+                        ..Default::default()
                     },
                     _ => BisyncOpts::default(),
+                };
+                let opts = BisyncOpts {
+                    max_size: sctx.max_file.as_ref().map(|(n, _)| *n),
+                    ..opts
                 };
                 let (summary, preview) = self.bisync(&job, &sctx, opts, ctx).await;
                 match preview {
@@ -147,6 +170,7 @@ impl<E: Engine, P: ContextProvider> EngineExecutor<E, P> {
             let vault = sctx.vault.clone();
             let windows = sctx.windows;
             let excludes = sctx.excludes.clone();
+            let max_file = sctx.max_file.clone();
             tokio::task::spawn_blocking(move || {
                 let m = preflight::filter_matcher(&excludes);
                 preflight::scan(
@@ -154,6 +178,7 @@ impl<E: Engine, P: ContextProvider> EngineExecutor<E, P> {
                     &ScanOptions {
                         excluded: &m,
                         windows,
+                        max_file: max_file.as_ref().map(|(n, p)| (*n, p.as_str())),
                     },
                 )
             })
@@ -185,6 +210,7 @@ impl<E: Engine, P: ContextProvider> EngineExecutor<E, P> {
                 let s = &acc.stats;
                 progress(Progress {
                     job: label.clone(),
+                    vault: None,
                     phase: acc.phase,
                     bytes: s.bytes,
                     total_bytes: s.total_bytes,
@@ -333,6 +359,76 @@ impl<E: Engine, P: ContextProvider> EngineExecutor<E, P> {
     }
 }
 
+/// List one remote folder two levels deep and mark the sub-folders that are Obsidian vaults
+/// (they contain `.obsidian/`) (vault-browser spec: vault detection).
+async fn list_remote<E: Engine>(
+    engine: &E,
+    lctx: &ListContext,
+    ctx: ExecCtx,
+) -> Result<Vec<RemoteEntry>, MatchedCause> {
+    let out = engine
+        .run(RunSpec {
+            capture_stdout: true,
+            deadline: Some(std::time::Duration::from_secs(120)),
+            cancel: Some(ctx.cancel),
+            ..RunSpec::new(args::lsjson_tree(&lctx.remote, 2))
+        })
+        .await;
+    if out.term() != Termination::Exited(0) {
+        let excerpt = out.acc.errors.join("\n");
+        return Err(
+            crate::rclone::errors::match_lines(out.acc.errors.iter().map(String::as_str))
+                .unwrap_or_else(|| crate::rclone::errors::unrecognised(&excerpt)),
+        );
+    }
+    parse_listing(&out.stdout, &lctx.base)
+        .ok_or_else(|| crate::rclone::errors::unrecognised("unreadable listing"))
+}
+
+/// Turn `lsjson -R --max-depth 2` output into the first level of entries, with vault marks.
+pub fn parse_listing(stdout: &str, base: &str) -> Option<Vec<RemoteEntry>> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct Item {
+        path: String,
+        name: String,
+        #[serde(default)]
+        size: i64,
+        #[serde(default)]
+        mod_time: Option<String>,
+        is_dir: bool,
+    }
+    let items: Vec<Item> = serde_json::from_str(stdout.trim()).ok()?;
+    let vaults: std::collections::HashSet<&str> = items
+        .iter()
+        .filter(|i| i.is_dir && i.name == ".obsidian")
+        .filter_map(|i| i.path.rsplit_once('/').map(|(parent, _)| parent))
+        .collect();
+    let base = base.trim_matches('/');
+    let mut entries: Vec<RemoteEntry> = items
+        .iter()
+        .filter(|i| !i.path.contains('/'))
+        .map(|i| RemoteEntry {
+            name: i.name.clone(),
+            path: if base.is_empty() {
+                i.path.clone()
+            } else {
+                format!("{base}/{}", i.path)
+            },
+            is_dir: i.is_dir,
+            is_vault: i.is_dir && vaults.contains(i.path.as_str()),
+            size: (!i.is_dir && i.size >= 0).then_some(i.size as u64),
+            modified: i.mod_time.clone(),
+        })
+        .collect();
+    entries.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    Some(entries)
+}
+
 /// Delete `*.lck` files in the bisync workdir. Must run under the engine lock.
 pub fn remove_stale_locks(workdir: &std::path::Path) -> Vec<String> {
     let mut removed = Vec::new();
@@ -353,4 +449,28 @@ pub fn display_cause(s: &RunSummary) -> String {
         .as_ref()
         .map(|c: &MatchedCause| c.cause.clone())
         .unwrap_or_else(|| s.outcome.label().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn listing_marks_vaults_and_sorts_folders_first() {
+        let out = r#"[
+          {"Path":"Notes","Name":"Notes","Size":-1,"IsDir":true},
+          {"Path":"Notes/.obsidian","Name":".obsidian","Size":-1,"IsDir":true},
+          {"Path":"Notes/a.md","Name":"a.md","Size":3,"IsDir":false},
+          {"Path":"archive","Name":"archive","Size":-1,"IsDir":true},
+          {"Path":"big.zip","Name":"big.zip","Size":42,"ModTime":"2026-01-01T00:00:00Z","IsDir":false}
+        ]"#;
+        let e = parse_listing(out, "/Obsidian/").unwrap();
+        let names: Vec<_> = e.iter().map(|x| x.name.as_str()).collect();
+        assert_eq!(names, ["archive", "Notes", "big.zip"]);
+        assert!(e[1].is_vault && !e[0].is_vault);
+        assert_eq!(e[1].path, "Obsidian/Notes");
+        assert_eq!(e[2].size, Some(42));
+        assert_eq!(e[0].size, None);
+        assert!(parse_listing("not json", "").is_none());
+    }
 }

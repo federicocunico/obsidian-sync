@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
 
-use super::model::{Profile, ProfileKind, RemoteTarget};
+use super::model::{Profile, ProfileKind};
 use super::store::write_atomic;
 
 /// One parsed section: ordered key/value pairs.
@@ -41,14 +41,13 @@ pub fn parse(text: &str) -> BTreeMap<String, Section> {
 /// Inputs for one profile section.
 pub struct SectionInput<'a> {
     pub profile: &'a Profile,
-    /// Remote folder (`root_folder_id` for Drive).
-    pub target: Option<&'a RemoteTarget>,
     /// Absolute path of the copied Service Account key (Drive SA only).
     pub service_account_file: Option<String>,
     /// Optional own OAuth client.
     pub client: Option<(String, String)>,
-    /// A freshly obtained token that replaces the stored one (after login).
-    pub new_token: Option<String>,
+    /// A freshly obtained secret that replaces the stored one: the OAuth `token` after a
+    /// login, or the obscured MEGA `pass`.
+    pub new_secret: Option<String>,
 }
 
 pub fn managed_keys(input: &SectionInput<'_>) -> Section {
@@ -61,7 +60,7 @@ pub fn managed_keys(input: &SectionInput<'_>) -> Section {
             if let Some(f) = &input.service_account_file {
                 push(&mut keys, "service_account_file", f);
             }
-            if let Some(id) = input.target.and_then(|t| t.folder_id.as_deref()) {
+            if let Some(id) = p.root.folder_id.as_deref() {
                 push(&mut keys, "root_folder_id", id);
             }
             if let Some(td) = p.shared_drive_id.as_deref().filter(|s| !s.is_empty()) {
@@ -70,29 +69,51 @@ pub fn managed_keys(input: &SectionInput<'_>) -> Section {
             push(&mut keys, "skip_gdocs", "true");
         }
         ProfileKind::DropboxOauth => {}
+        ProfileKind::OnedrivePersonal => {
+            if let Some(id) = p.drive_id.as_deref() {
+                push(&mut keys, "drive_id", id);
+            }
+            push(&mut keys, "drive_type", "personal");
+        }
+        ProfileKind::Mega => {
+            if let Some(user) = p.identity.as_deref() {
+                push(&mut keys, "user", user);
+            }
+        }
     }
     if p.kind.is_oauth() {
         if let Some((id, secret)) = &input.client {
             push(&mut keys, "client_id", id);
-            push(&mut keys, "client_secret", secret);
+            if !secret.is_empty() {
+                push(&mut keys, "client_secret", secret);
+            }
         }
     }
     keys
 }
 
+/// The section key holding the account's secret, kept across regenerations.
+pub fn secret_key(kind: ProfileKind) -> Option<&'static str> {
+    match kind {
+        ProfileKind::Mega => Some("pass"),
+        k if k.is_oauth() => Some("token"),
+        _ => None,
+    }
+}
+
 pub fn render(existing: &str, inputs: &[SectionInput<'_>]) -> String {
     let old = parse(existing);
-    let mut out = String::from("# Managed by Obsidian GDrive Launcher.\n");
+    let mut out = String::from("# Managed by Obsidian Manager.\n");
     for input in inputs {
         let name = input.profile.section();
         let mut keys = managed_keys(input);
-        let token = input.new_token.clone().or_else(|| {
-            old.get(&name)
-                .and_then(|s| s.iter().find(|(k, _)| k == "token").map(|(_, v)| v.clone()))
-        });
-        if input.profile.kind.is_oauth() {
-            if let Some(t) = token {
-                keys.push(("token".into(), t));
+        if let Some(key) = secret_key(input.profile.kind) {
+            let secret = input.new_secret.clone().or_else(|| {
+                old.get(&name)
+                    .and_then(|s| s.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone()))
+            });
+            if let Some(t) = secret {
+                keys.push((key.into(), t));
             }
         }
         out.push('\n');
@@ -120,6 +141,7 @@ pub fn write(path: &Path, inputs: &[SectionInput<'_>]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::RemoteTarget;
 
     fn profile(id: &str, kind: ProfileKind) -> Profile {
         Profile {
@@ -130,7 +152,9 @@ mod tests {
             shared_drive_id: None,
             custom_client: false,
             identity: None,
-            target: None,
+            root: Default::default(),
+            drive_id: None,
+            app_client: false,
             validated_at: None,
         }
     }
@@ -142,10 +166,9 @@ mod tests {
             "",
             &[SectionInput {
                 profile: &a,
-                target: None,
                 service_account_file: None,
                 client: None,
-                new_token: Some(r#"{"access_token":"OLD"}"#.into()),
+                new_secret: Some(r#"{"access_token":"OLD"}"#.into()),
             }],
         );
         // rclone refreshes the token in place.
@@ -154,10 +177,9 @@ mod tests {
             &refreshed,
             &[SectionInput {
                 profile: &a,
-                target: None,
                 service_account_file: None,
                 client: None,
-                new_token: None,
+                new_secret: None,
             }],
         );
         assert!(
@@ -172,20 +194,19 @@ mod tests {
         let existing = "[p_gone]\ntype = drive\n\n[p_sa]\ntype = drive\nstale = 1\n";
         let sa = Profile {
             shared_drive_id: Some("0ASD".into()),
+            root: RemoteTarget {
+                folder_id: Some("1AbCdEf".into()),
+                path: String::new(),
+            },
             ..profile("sa", ProfileKind::DriveServiceAccount)
-        };
-        let t = RemoteTarget {
-            folder_id: Some("1AbCdEf".into()),
-            path: String::new(),
         };
         let out = render(
             existing,
             &[SectionInput {
                 profile: &sa,
-                target: Some(&t),
                 service_account_file: Some("/cfg/credentials/sa.json".into()),
                 client: None,
-                new_token: None,
+                new_secret: None,
             }],
         );
         let parsed = parse(&out);
@@ -212,10 +233,9 @@ mod tests {
             "",
             &[SectionInput {
                 profile: &d,
-                target: None,
                 service_account_file: None,
                 client: Some(("cid".into(), "csecret".into())),
-                new_token: Some("{}".into()),
+                new_secret: Some("{}".into()),
             }],
         );
         assert!(
@@ -235,30 +255,55 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let sa = Profile {
             shared_drive_id: Some("0ASD".into()),
+            root: RemoteTarget {
+                folder_id: Some("1AbCdEf".into()),
+                path: String::new(),
+            },
             ..profile("sa", ProfileKind::DriveServiceAccount)
         };
         let dbx = profile("dbx", ProfileKind::DropboxOauth);
-        let t = RemoteTarget {
-            folder_id: Some("1AbCdEf".into()),
-            path: String::new(),
+        let od = Profile {
+            drive_id: Some("b!abc".into()),
+            ..profile("od", ProfileKind::OnedrivePersonal)
         };
+        let mega = Profile {
+            identity: Some("me@example.com".into()),
+            ..profile("mg", ProfileKind::Mega)
+        };
+        let gd = profile("gd", ProfileKind::DriveOauth);
         let path = d.path().join("rclone.conf");
         write(
             &path,
             &[
                 SectionInput {
                     profile: &sa,
-                    target: Some(&t),
                     service_account_file: Some("/cfg/credentials/sa.json".into()),
                     client: None,
-                    new_token: None,
+                    new_secret: None,
                 },
                 SectionInput {
                     profile: &dbx,
-                    target: None,
                     service_account_file: None,
                     client: None,
-                    new_token: Some(r#"{"access_token":"x","token_type":"bearer","expiry":"2030-01-01T00:00:00Z"}"#.into()),
+                    new_secret: Some(r#"{"access_token":"x","token_type":"bearer","expiry":"2030-01-01T00:00:00Z"}"#.into()),
+                },
+                SectionInput {
+                    profile: &od,
+                    service_account_file: None,
+                    client: Some(("public-client-id".into(), String::new())),
+                    new_secret: Some(r#"{"access_token":"y","token_type":"bearer","expiry":"2030-01-01T00:00:00Z"}"#.into()),
+                },
+                SectionInput {
+                    profile: &mega,
+                    service_account_file: None,
+                    client: None,
+                    new_secret: Some("OBSCURED".into()),
+                },
+                SectionInput {
+                    profile: &gd,
+                    service_account_file: None,
+                    client: Some(("gid".into(), "gsecret".into())),
+                    new_secret: None,
                 },
             ],
         )
@@ -279,6 +324,16 @@ mod tests {
         assert_eq!(v["p_sa"]["root_folder_id"], "1AbCdEf");
         assert_eq!(v["p_sa"]["team_drive"], "0ASD");
         assert_eq!(v["p_dbx"]["type"], "dropbox");
+        assert_eq!(v["p_od"]["type"], "onedrive");
+        assert_eq!(v["p_od"]["drive_id"], "b!abc");
+        assert_eq!(v["p_od"]["drive_type"], "personal");
+        assert_eq!(v["p_od"]["client_id"], "public-client-id");
+        assert!(v["p_od"].get("client_secret").is_none());
+        assert_eq!(v["p_mg"]["type"], "mega");
+        assert_eq!(v["p_mg"]["user"], "me@example.com");
+        assert_eq!(v["p_mg"]["pass"], "OBSCURED");
+        assert_eq!(v["p_gd"]["type"], "drive");
+        assert_eq!(v["p_gd"]["scope"], "drive.file");
         assert!(v["p_dbx"]["token"]
             .as_str()
             .unwrap()
@@ -299,5 +354,72 @@ mod tests {
                 0o600
             );
         }
+    }
+
+    #[test]
+    fn onedrive_and_mega_sections() {
+        let od = Profile {
+            drive_id: Some("abc123".into()),
+            ..profile("od", ProfileKind::OnedrivePersonal)
+        };
+        let mega = Profile {
+            identity: Some("me@example.com".into()),
+            ..profile("mg", ProfileKind::Mega)
+        };
+        let first = render(
+            "",
+            &[
+                SectionInput {
+                    profile: &od,
+                    service_account_file: None,
+                    client: Some(("public-id".into(), String::new())),
+                    new_secret: Some("{\"access_token\":\"t\"}".into()),
+                },
+                SectionInput {
+                    profile: &mega,
+                    service_account_file: None,
+                    client: None,
+                    new_secret: Some("OBSCURED".into()),
+                },
+            ],
+        );
+        let again = render(
+            &first,
+            &[
+                SectionInput {
+                    profile: &od,
+                    service_account_file: None,
+                    client: Some(("public-id".into(), String::new())),
+                    new_secret: None,
+                },
+                SectionInput {
+                    profile: &mega,
+                    service_account_file: None,
+                    client: None,
+                    new_secret: None,
+                },
+            ],
+        );
+        let parsed = parse(&again);
+        let get = |sec: &str, k: &str| {
+            parsed[sec]
+                .iter()
+                .find(|(kk, _)| kk == k)
+                .map(|(_, v)| v.clone())
+        };
+        assert_eq!(get("p_od", "type").as_deref(), Some("onedrive"));
+        assert_eq!(get("p_od", "drive_id").as_deref(), Some("abc123"));
+        assert_eq!(get("p_od", "drive_type").as_deref(), Some("personal"));
+        assert_eq!(get("p_od", "client_id").as_deref(), Some("public-id"));
+        assert_eq!(
+            get("p_od", "client_secret"),
+            None,
+            "public client: no secret"
+        );
+        assert!(get("p_od", "token").unwrap().contains("access_token"));
+        assert_eq!(get("p_mg", "type").as_deref(), Some("mega"));
+        assert_eq!(get("p_mg", "user").as_deref(), Some("me@example.com"));
+        assert_eq!(get("p_mg", "pass").as_deref(), Some("OBSCURED"));
+        assert_eq!(get("p_mg", "token"), None);
     }
 }

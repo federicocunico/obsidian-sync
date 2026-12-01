@@ -9,6 +9,8 @@ pub struct BisyncOpts {
     pub dry_run: bool,
     /// Only after the explicit "Confirm deletions" action.
     pub force: bool,
+    /// Skip files larger than the provider accepts (bytes).
+    pub max_size: Option<u64>,
 }
 
 pub struct BisyncPaths<'a> {
@@ -59,6 +61,10 @@ pub fn bisync(vault: &str, remote: &str, paths: &BisyncPaths<'_>, opts: BisyncOp
     if opts.force {
         a.push("--force".into());
     }
+    if let Some(n) = opts.max_size {
+        // A bare number would mean KiB to rclone.
+        a.extend(["--max-size".into(), format!("{n}B")]);
+    }
     a
 }
 
@@ -96,6 +102,18 @@ pub fn lsjson(target: &str, files_only: bool) -> Vec<String> {
         v.push("--files-only".into());
     }
     with_log(v)
+}
+
+/// Recursive listing limited to `depth` levels (vault browser).
+pub fn lsjson_tree(target: &str, depth: u32) -> Vec<String> {
+    with_log(vec![
+        "lsjson".into(),
+        target.into(),
+        "-R".into(),
+        "--max-depth".into(),
+        depth.to_string(),
+        "--no-mimetype".into(),
+    ])
 }
 
 pub fn lsjson_file(target: &str) -> Vec<String> {
@@ -198,9 +216,16 @@ mod tests {
             argv(BisyncOpts {
                 resync: true,
                 dry_run: true,
-                force: false
+                ..Default::default()
             }),
             format!("{BASE} --resync --resync-mode newer --dry-run")
+        );
+        assert_eq!(
+            argv(BisyncOpts {
+                max_size: Some(250_000_000_000),
+                ..Default::default()
+            }),
+            format!("{BASE} --max-size 250000000000B")
         );
         assert_eq!(
             argv(BisyncOpts {

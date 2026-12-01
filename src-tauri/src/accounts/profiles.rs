@@ -9,7 +9,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::config::store::{write_atomic, AppPaths};
-use crate::config::{Config, Profile, ProfileKind, RemoteTarget, VaultBinding};
+use crate::config::{Config, Profile, ProfileKind, RemoteTarget, DEFAULT_ROOT_PATH};
 
 /// Make a file readable only by the current user (0600 on Unix, user-only ACL on Windows).
 pub fn restrict_permissions(path: &Path) -> io::Result<()> {
@@ -160,7 +160,10 @@ pub fn parse_target(
         // drive.file scope: the launcher only sees folders it created itself, so a folder chosen
         // by ID/URL would be invisible. Use a path; the launcher creates it.
         ProfileKind::DriveOauth if as_folder_ref => Err(DRIVE_LOGIN_PATH_ONLY.into()),
-        ProfileKind::DriveOauth | ProfileKind::DropboxOauth => Ok(RemoteTarget {
+        ProfileKind::DriveOauth
+        | ProfileKind::DropboxOauth
+        | ProfileKind::OnedrivePersonal
+        | ProfileKind::Mega => Ok(RemoteTarget {
             folder_id: None,
             path: parse_remote_path(input)?,
         }),
@@ -183,6 +186,7 @@ fn check_label(label: &str) -> Result<String, String> {
 }
 
 /// Create a Service Account profile, copying the key into app storage with user-only access.
+/// Its vault root is the shared folder (`folder_ref`).
 pub fn add_sa_profile(
     cfg: &mut Config,
     paths: &AppPaths,
@@ -194,7 +198,7 @@ pub fn add_sa_profile(
     let label = check_label(label)?;
     let bytes = std::fs::read(key_file).map_err(|e| format!("Cannot read the key file: {e}"))?;
     let info = check_sa_key(&bytes)?;
-    let target = parse_target(ProfileKind::DriveServiceAccount, folder_ref, true)?;
+    let root = parse_target(ProfileKind::DriveServiceAccount, folder_ref, true)?;
     let id = new_id();
     std::fs::create_dir_all(paths.credentials_dir()).map_err(|e| e.to_string())?;
     write_secret(&sa_key_path(paths, &id), &bytes)
@@ -210,11 +214,20 @@ pub fn add_sa_profile(
             .map(String::from),
         custom_client: false,
         identity: None,
-        target: Some(target),
+        root,
+        drive_id: None,
+        app_client: false,
         validated_at: None,
     };
-    cfg.profiles.push(p.clone());
+    cfg.accounts.push(p.clone());
     Ok(p)
+}
+
+fn default_root() -> RemoteTarget {
+    RemoteTarget {
+        folder_id: None,
+        path: DEFAULT_ROOT_PATH.into(),
+    }
 }
 
 /// Create a user-login profile after a successful login. The token goes to rclone.conf.
@@ -244,37 +257,69 @@ pub fn add_oauth_profile(
         shared_drive_id: None,
         custom_client: client.is_some(),
         identity,
-        target: None,
+        root: default_root(),
+        drive_id: None,
+        app_client: false,
         validated_at: None,
     };
-    cfg.profiles.push(p.clone());
+    cfg.accounts.push(p.clone());
+    Ok(p)
+}
+
+/// Create an experimental MEGA account. The password goes (obscured) to rclone.conf only.
+pub fn add_mega_profile(cfg: &mut Config, label: &str, email: &str) -> Result<Profile, String> {
+    let label = check_label(label)?;
+    let email = email.trim();
+    if !email.contains('@') {
+        return Err("Enter the email address of your MEGA account".into());
+    }
+    let p = Profile {
+        id: new_id(),
+        label,
+        kind: ProfileKind::Mega,
+        client_email: None,
+        shared_drive_id: None,
+        custom_client: false,
+        identity: Some(email.to_string()),
+        root: default_root(),
+        drive_id: None,
+        app_client: false,
+        validated_at: None,
+    };
+    cfg.accounts.push(p.clone());
     Ok(p)
 }
 
 pub fn find<'a>(cfg: &'a Config, id: &str) -> Option<&'a Profile> {
-    cfg.profiles.iter().find(|p| p.id == id)
+    cfg.account(id)
 }
 
 pub fn find_mut<'a>(cfg: &'a mut Config, id: &str) -> Option<&'a mut Profile> {
-    cfg.profiles.iter_mut().find(|p| p.id == id)
+    cfg.account_mut(id)
 }
 
-pub fn bound_profile_id(cfg: &Config) -> Option<&str> {
-    cfg.vault.as_ref().map(|v| v.profile_id.as_str())
+/// Names of the vaults that use an account.
+pub fn vaults_using(cfg: &Config, id: &str) -> Vec<String> {
+    cfg.vaults
+        .iter()
+        .filter(|v| v.account_id == id)
+        .map(|v| v.name.clone())
+        .collect()
 }
 
-/// Delete an inactive profile together with its stored credentials. The rclone.conf section is
-/// dropped by the next conf write (which the caller performs under the engine lock).
+/// Disconnect an account that no vault uses, removing its stored credentials. The rclone.conf
+/// section is dropped by the next conf write (made under the engine lock).
 pub fn delete_profile(cfg: &mut Config, paths: &AppPaths, id: &str) -> Result<(), String> {
-    if bound_profile_id(cfg) == Some(id) {
-        return Err(
-            "This account is bound to the vault. Bind another account first, then delete this one."
-                .into(),
-        );
+    let used = vaults_using(cfg, id);
+    if !used.is_empty() {
+        return Err(format!(
+            "This account is used by: {}. Remove those vaults from the library first.",
+            used.join(", ")
+        ));
     }
-    let before = cfg.profiles.len();
-    cfg.profiles.retain(|p| p.id != id);
-    if cfg.profiles.len() == before {
+    let before = cfg.accounts.len();
+    cfg.accounts.retain(|p| p.id != id);
+    if cfg.accounts.len() == before {
         return Err("Account not found".into());
     }
     for p in [sa_key_path(paths, id), client_path(paths, id)] {
@@ -287,53 +332,39 @@ pub fn delete_profile(cfg: &mut Config, paths: &AppPaths, id: &str) -> Result<()
     Ok(())
 }
 
-pub fn set_target(cfg: &mut Config, id: &str, target: RemoteTarget) -> Result<(), String> {
+/// Change an account's vault root. Vaults outside the new root are refused; validation is
+/// cleared.
+pub fn set_root(cfg: &mut Config, id: &str, root: RemoteTarget) -> Result<(), String> {
+    let outside: Vec<String> = cfg
+        .vaults
+        .iter()
+        .filter(|v| v.account_id == id && !is_under(&root.path, &v.remote_path))
+        .map(|v| v.name.clone())
+        .collect();
+    if !outside.is_empty() {
+        return Err(format!(
+            "These vaults would be outside the new folder: {}. Remove them first.",
+            outside.join(", ")
+        ));
+    }
     let p = find_mut(cfg, id).ok_or("Account not found")?;
-    if p.target.as_ref() != Some(&target) {
-        p.target = Some(target);
+    if p.root != root {
+        p.root = root;
         p.validated_at = None;
     }
     Ok(())
 }
 
-pub fn mark_validated(
-    cfg: &mut Config,
-    id: &str,
-    target: &RemoteTarget,
-    at: &str,
-) -> Result<(), String> {
-    let p = find_mut(cfg, id).ok_or("Account not found")?;
-    if p.target.as_ref() != Some(target) {
-        return Err("The account's folder changed during validation; validate again".into());
-    }
-    p.validated_at = Some(at.to_string());
-    Ok(())
+/// Is `path` equal to `root` or below it (`/`-separated, relative)?
+pub fn is_under(root: &str, path: &str) -> bool {
+    let r = root.trim_matches('/');
+    let p = path.trim_matches('/');
+    r.is_empty() || p == r || p.starts_with(&format!("{r}/"))
 }
 
-/// Bind a validated profile (and its folder) to the vault. Returns true when the binding
-/// changed, i.e. a guided resync is required before automatic syncing resumes.
-pub fn bind_profile(cfg: &mut Config, id: &str, vault_path: Option<&str>) -> Result<bool, String> {
-    let p = find(cfg, id).ok_or("Account not found")?.clone();
-    if p.validated_at.is_none() {
-        return Err("Validate this account and folder before binding it to the vault".into());
-    }
-    let target = p
-        .target
-        .clone()
-        .ok_or("Choose the remote folder for this account first")?;
-    let path = match (vault_path, &cfg.vault) {
-        (Some(v), _) => v.to_string(),
-        (None, Some(b)) => b.path.clone(),
-        (None, None) => return Err("Choose the vault folder first".into()),
-    };
-    let new = VaultBinding {
-        path,
-        profile_id: id.to_string(),
-        remote_target: target,
-    };
-    let changed = cfg.vault.as_ref() != Some(&new);
-    cfg.vault = Some(new);
-    Ok(changed)
+pub fn mark_validated(cfg: &mut Config, id: &str, at: &str) -> Result<(), String> {
+    find_mut(cfg, id).ok_or("Account not found")?.validated_at = Some(at.to_string());
+    Ok(())
 }
 
 pub fn rename(cfg: &mut Config, id: &str, label: &str) -> Result<(), String> {
@@ -406,10 +437,7 @@ mod tests {
             prof.client_email.as_deref(),
             Some("sync@p.iam.gserviceaccount.com")
         );
-        assert_eq!(
-            prof.target.as_ref().unwrap().folder_id.as_deref(),
-            Some("1AbCdEf")
-        );
+        assert_eq!(prof.root.folder_id.as_deref(), Some("1AbCdEf"));
         assert_eq!(prof.shared_drive_id, None);
         let stored = sa_key_path(&p, &prof.id);
         // Deleting the original does not break anything.
@@ -443,7 +471,7 @@ mod tests {
         let bad = downloads.join("broken.json");
         std::fs::write(&bad, "{").unwrap();
         assert!(add_sa_profile(&mut cfg, &p, "X", &bad, "1AbCdEf", None).is_err());
-        assert_eq!(cfg.profiles.len(), 1);
+        assert_eq!(cfg.accounts.len(), 1);
     }
 
     #[test]
@@ -519,54 +547,78 @@ mod tests {
             None,
         )
         .unwrap();
-        for id in [&a.id, &b.id] {
-            let t = RemoteTarget {
-                folder_id: None,
-                path: "V".into(),
-            };
-            set_target(&mut cfg, id, t.clone()).unwrap();
-            mark_validated(&mut cfg, id, &t, "2026-11-29T00:00:00Z").unwrap();
-        }
         (cfg, a.id, b.id)
     }
 
+    fn vault(id: &str, account: &str, remote: &str) -> crate::config::Vault {
+        crate::config::Vault {
+            id: id.into(),
+            name: id.into(),
+            account_id: account.into(),
+            remote_path: remote.into(),
+            local_path: format!("/local/{id}"),
+            interval_min: 5,
+            extra_excludes: vec![],
+        }
+    }
+
     #[test]
-    fn single_active_binding_rules() {
+    fn account_in_use_cannot_be_disconnected() {
         let d = tempfile::tempdir().unwrap();
         let p = paths(d.path());
         let (mut cfg, a, b) = two_profiles(&p);
-        // Bind A.
-        assert!(bind_profile(&mut cfg, &a, Some("/v")).unwrap());
-        assert!(
-            !bind_profile(&mut cfg, &a, None).unwrap(),
-            "rebinding the same is no change"
-        );
-        // Switching to B changes the baseline.
-        assert!(bind_profile(&mut cfg, &b, None).unwrap());
-        assert_eq!(bound_profile_id(&cfg), Some(b.as_str()));
-        // Deleting the active profile is refused.
-        let e = delete_profile(&mut cfg, &p, &b).unwrap_err();
-        assert!(e.contains("Bind another account first"));
-        // Deleting the inactive one removes its credentials.
+        assert_eq!(cfg.account(&a).unwrap().root.path, "Obsidian");
+        cfg.vaults.push(vault("Lavoro", &a, "Obsidian/Lavoro"));
+        cfg.vaults
+            .push(vault("Personale", &a, "Obsidian/Personale"));
+        let e = delete_profile(&mut cfg, &p, &a).unwrap_err();
+        assert!(e.contains("Lavoro") && e.contains("Personale"), "{e}");
+        // An unused account is removed with its credentials.
         assert!(client_path(&p, &b).exists());
-        bind_profile(&mut cfg, &a, None).unwrap();
         delete_profile(&mut cfg, &p, &b).unwrap();
         assert!(!client_path(&p, &b).exists());
         assert!(find(&cfg, &b).is_none());
-        // Unvalidated profiles cannot be bound; changing the folder clears validation.
-        set_target(
+    }
+
+    #[test]
+    fn root_changes() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        let (mut cfg, a, _) = two_profiles(&p);
+        mark_validated(&mut cfg, &a, "t").unwrap();
+        let docs = RemoteTarget {
+            folder_id: None,
+            path: "Documenti/Note".into(),
+        };
+        set_root(&mut cfg, &a, docs.clone()).unwrap();
+        assert!(cfg.account(&a).unwrap().validated_at.is_none());
+        cfg.vaults
+            .push(vault("Ricette", &a, "Documenti/Note/Ricette"));
+        let e = set_root(
             &mut cfg,
             &a,
             RemoteTarget {
                 folder_id: None,
-                path: "Other".into(),
+                path: "Obsidian".into(),
             },
         )
-        .unwrap();
-        assert!(find(&cfg, &a).unwrap().validated_at.is_none());
-        assert!(bind_profile(&mut cfg, &a, None)
-            .unwrap_err()
-            .contains("Validate"));
+        .unwrap_err();
+        assert!(e.contains("Ricette"));
+        assert!(is_under("Obsidian", "Obsidian"));
+        assert!(is_under("Obsidian", "Obsidian/A/B"));
+        assert!(!is_under("Obsidian", "ObsidianX/A"));
+        assert!(is_under("", "anything"));
+    }
+
+    #[test]
+    fn mega_account() {
+        let mut cfg = Config::default();
+        assert!(add_mega_profile(&mut cfg, "M", "not-an-email").is_err());
+        let m = add_mega_profile(&mut cfg, "M", " me@example.com ").unwrap();
+        assert_eq!(
+            (m.kind, m.identity.as_deref()),
+            (ProfileKind::Mega, Some("me@example.com"))
+        );
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! IPC commands exposed to the `main` window (design D13). The frontend has no other access.
+//! IPC commands exposed to the `main` window. The frontend has no other access.
 
 use std::sync::Arc;
 
@@ -11,11 +11,14 @@ use crate::accounts::oauth::{self, OauthState};
 use crate::accounts::profiles::{self, OauthClient};
 use crate::accounts::validate::ValidationReport;
 use crate::app_state::{AppCore, Boot};
-use crate::config::{self, paths, PauseReason, Profile, ProfileKind, RemoteTarget};
+use crate::config::{self, store, PauseReason, Profile, ProfileKind, RemoteTarget, Vault};
+use crate::library::{self, LocalCheck};
 use crate::obsidian::{launch, registry, uri};
-use crate::rclone::runner::{CancelHandle, Engine};
+use crate::rclone::runner::{CancelHandle, Engine, RunSpec};
 use crate::sync::classify::{Preview, RunSummary};
-use crate::sync::coordinator::{Job, JobResult, Rejection, Status, SyncKind, ValidateArgs};
+use crate::sync::coordinator::{
+    Job, JobResult, ListArgs, Rejection, RemoteEntry, Status, SyncKind, ValidateArgs,
+};
 
 type Core<'a> = State<'a, Arc<AppCore>>;
 type Res<T> = Result<T, String>;
@@ -23,7 +26,7 @@ type Res<T> = Result<T, String>;
 fn coord(core: &AppCore) -> Res<&crate::sync::coordinator::CoordinatorHandle> {
     core.coord
         .get()
-        .ok_or_else(|| "The launcher is still starting".to_string())
+        .ok_or_else(|| "Obsidian Manager is still starting".to_string())
 }
 
 pub fn rejection_text(r: &Rejection) -> String {
@@ -32,7 +35,7 @@ pub fn rejection_text(r: &Rejection) -> String {
         Rejection::Skipped => "A sync is already running".into(),
         Rejection::Coalesced => "Merged with a sync that was already queued".into(),
         Rejection::NotConfigured => "Finish setup first".into(),
-        Rejection::ShuttingDown => "The launcher is quitting".into(),
+        Rejection::ShuttingDown => "Obsidian Manager is quitting".into(),
         Rejection::EngineMissing => crate::rclone::runner::ENGINE_MISSING.into(),
     }
 }
@@ -55,12 +58,10 @@ pub struct StatusDto {
     pub engine_version: Option<String>,
     pub engine_error: Option<String>,
     pub update_available: Option<crate::update_check::UpdateInfo>,
-    pub bound_label: Option<String>,
 }
 
 #[tauri::command]
 pub fn get_status(app: AppHandle, core: Core<'_>) -> StatusDto {
-    let cfg = core.config();
     StatusDto {
         coord: core.coord.get().map(|c| c.status()),
         boot: core.boot.lock().unwrap().clone(),
@@ -68,11 +69,6 @@ pub fn get_status(app: AppHandle, core: Core<'_>) -> StatusDto {
         engine_version: core.runner.version(),
         engine_error: core.runner.engine_error(),
         update_available: core.update_available.lock().unwrap().clone(),
-        bound_label: cfg
-            .vault
-            .as_ref()
-            .and_then(|v| profiles::find(&cfg, &v.profile_id))
-            .map(|p| p.label.clone()),
     }
 }
 
@@ -81,47 +77,107 @@ pub fn get_config(core: Core<'_>) -> config::Config {
     core.config()
 }
 
-#[derive(Serialize)]
-pub struct VaultCheck {
-    pub path: String,
-    pub has_obsidian_dir: bool,
-    pub warning: Option<String>,
+// ---- vault library ----------------------------------------------------------------------
+
+fn documents_dir(app: &AppHandle) -> std::path::PathBuf {
+    app.path()
+        .document_dir()
+        .or_else(|_| app.path().home_dir())
+        .unwrap_or_else(|_| std::path::PathBuf::from("."))
 }
 
-/// Vault step: exists, is a directory, is writable; warn when there is no `.obsidian`.
-pub fn check_vault_path(input: &str) -> Res<VaultCheck> {
-    let path = paths::normalize(input)?;
-    let p = std::path::Path::new(&path);
-    if !p.exists() {
-        return Err("Folder does not exist".into());
-    }
-    if !p.is_dir() {
-        return Err("This is not a folder".into());
-    }
-    let probe = p.join(format!(".ogl-write-test-{}", std::process::id()));
-    match std::fs::write(&probe, b"") {
-        Ok(()) => {
-            let _ = std::fs::remove_file(&probe);
-        }
-        Err(_) => return Err("Folder is not writable".into()),
-    }
-    let has = p.join(".obsidian").is_dir();
-    Ok(VaultCheck {
-        path,
-        has_obsidian_dir: has,
-        warning: (!has)
-            .then(|| "No Obsidian vault found here — it will be downloaded from the remote".into()),
-    })
+/// Proposed local folder for a vault: `<Documents>/Obsidian/<name>`.
+#[tauri::command]
+pub fn propose_local_folder(app: AppHandle, name: String) -> Res<String> {
+    let name = library::check_vault_name(&name)?;
+    Ok(library::propose_local_folder(&documents_dir(&app), &name)
+        .to_string_lossy()
+        .into_owned())
 }
 
 #[tauri::command]
-pub fn check_vault(path: String) -> Res<VaultCheck> {
-    check_vault_path(&path)
+pub fn check_local_folder(
+    core: Core<'_>,
+    path: String,
+    vault_id: Option<String>,
+) -> Res<LocalCheck> {
+    library::check_local_folder(&core.config(), &path, vault_id.as_deref())
+}
+
+#[derive(Deserialize)]
+pub struct AddVaultInput {
+    pub account_id: String,
+    /// Remote folder, relative to the account base.
+    pub remote_path: String,
+    pub name: String,
+    pub local_path: String,
+    /// "New vault" / "Create vault here": create the remote folder and its `.obsidian`.
+    #[serde(default)]
+    pub create: bool,
+}
+
+/// Run a short rclone command outside the queue (it still takes the engine lock).
+async fn rclone_simple(core: &AppCore, argv: Vec<String>) -> Res<()> {
+    let out = core
+        .runner
+        .run(RunSpec {
+            deadline: Some(std::time::Duration::from_secs(60)),
+            ..RunSpec::new(argv)
+        })
+        .await;
+    if out.exit_code() == Some(0) {
+        Ok(())
+    } else {
+        let c = crate::rclone::errors::match_lines(out.acc.errors.iter().map(String::as_str))
+            .unwrap_or_else(|| crate::rclone::errors::unrecognised(&out.acc.errors.join("\n")));
+        Err(c.cause)
+    }
+}
+
+/// Add a vault to the library (vault-browser spec: open a remote vault, create a vault). The
+/// caller then runs the guided preview and initial resync for it.
+#[tauri::command]
+pub async fn add_vault(core: Core<'_>, input: AddVaultInput) -> Res<Vault> {
+    let mut cfg = core.config();
+    let local = library::check_local_folder(&cfg, &input.local_path, None)?;
+    let vault = library::add_vault(
+        &mut cfg,
+        &input.account_id,
+        &input.remote_path,
+        &input.name,
+        &local,
+    )?;
+    std::fs::create_dir_all(&vault.local_path)
+        .map_err(|e| format!("Could not create the local folder: {e}"))?;
+    if input.create {
+        let remote = crate::app_state::remote_string(
+            &vault.account_id,
+            &format!("{}/.obsidian", vault.remote_path),
+        );
+        rclone_simple(&core, crate::rclone::args::mkdir(&remote)).await?;
+        let _ = std::fs::create_dir_all(std::path::Path::new(&vault.local_path).join(".obsidian"));
+    }
+    core.persist(cfg, None).await?;
+    Ok(vault)
+}
+
+/// Forget a vault: stops syncing it, deletes its settings and sync state, keeps every file.
+#[tauri::command]
+pub async fn remove_vault(core: Core<'_>, vault_id: String) -> Res<()> {
+    let mut cfg = core.config();
+    library::remove_vault(&mut cfg, &vault_id)?;
+    core.persist(cfg, None).await?;
+    let _ = std::fs::remove_dir_all(core.paths.vault_dir(&vault_id));
+    let filters = core.paths.vault_filters(&vault_id);
+    let _ = std::fs::remove_file(crate::config::import::md5_path(&filters));
+    let _ = std::fs::remove_file(filters);
+    Ok(())
 }
 
 #[derive(Deserialize)]
 pub struct SettingsInput {
-    pub vault_path: Option<String>,
+    pub name: Option<String>,
+    pub local_path: Option<String>,
     pub interval_min: Option<i64>,
     pub extra_excludes: Option<Vec<String>>,
 }
@@ -133,74 +189,96 @@ pub struct SaveResult {
 }
 
 #[tauri::command]
-pub async fn save_settings(core: Core<'_>, input: SettingsInput) -> Res<SaveResult> {
-    let before = core.fingerprint();
+pub async fn save_vault_settings(
+    core: Core<'_>,
+    vault_id: String,
+    input: SettingsInput,
+) -> Res<SaveResult> {
+    let before = core.fingerprint(&vault_id);
     let mut cfg = core.config();
-    if let Some(v) = input.vault_path {
-        let checked = check_vault_path(&v)?;
-        match &mut cfg.vault {
-            Some(b) => b.path = checked.path,
-            None => {
-                return Err("Choose an account before saving the vault folder".into());
-            }
-        }
+    let local = match &input.local_path {
+        Some(p) => Some(library::check_local_folder(&cfg, p, Some(&vault_id))?),
+        None => None,
+    };
+    let v = cfg.vault_mut(&vault_id).ok_or("Vault not found")?;
+    if let Some(n) = input.name {
+        v.name = library::check_vault_name(&n)?;
+    }
+    if let Some(l) = local {
+        std::fs::create_dir_all(&l.path)
+            .map_err(|e| format!("Could not create the local folder: {e}"))?;
+        v.local_path = l.path;
     }
     if let Some(i) = input.interval_min {
-        cfg.sync.interval_min = config::validate_interval(i)?;
+        v.interval_min = config::validate_interval(i)?;
     }
     if let Some(x) = input.extra_excludes {
         let mut clean = Vec::new();
         for p in x.iter().filter(|p| !p.trim().is_empty()) {
             clean.push(config::filters::validate_pattern(p)?);
         }
-        cfg.sync.extra_excludes = clean;
+        v.extra_excludes = clean;
     }
-    let after = AppCore::fingerprint_of(&cfg);
+    let after = AppCore::fingerprint_of(&cfg, &vault_id);
     core.persist(cfg, None).await?;
     let resync_required = before != after && after.is_some();
     if resync_required {
         if let Some(c) = core.coord.get() {
-            if c.status().initialized || before.is_some() {
-                c.set_paused(Some(PauseReason::BaselineChanged));
-            }
+            c.set_paused(&vault_id, Some(PauseReason::BaselineChanged));
         }
     }
     Ok(SaveResult { resync_required })
 }
 
-/// Wizard: store the vault folder and interval before an account is bound.
+// ---- accounts ---------------------------------------------------------------------------
+
+#[derive(Serialize)]
+pub struct ProviderDto {
+    pub kind: ProfileKind,
+    pub name: &'static str,
+    /// main, advanced or experimental.
+    pub tier: &'static str,
+    /// One-click login available (this build carries the public app ID).
+    pub one_click: bool,
+}
+
 #[tauri::command]
-pub async fn set_vault(core: Core<'_>, path: String, interval_min: i64) -> Res<VaultCheck> {
-    let checked = check_vault_path(&path)?;
-    let interval = config::validate_interval(interval_min)?;
-    let mut cfg = core.config();
-    cfg.sync.interval_min = interval;
-    match &mut cfg.vault {
-        Some(v) => v.path = checked.path.clone(),
-        None => {
-            // Remember the path until an account is bound.
-            *core.pending_vault.lock().unwrap() = Some(checked.path.clone());
-        }
-    }
-    core.persist(cfg, None).await?;
-    Ok(checked)
+pub fn list_providers() -> Vec<ProviderDto> {
+    [
+        ProfileKind::DropboxOauth,
+        ProfileKind::OnedrivePersonal,
+        ProfileKind::DriveOauth,
+        ProfileKind::DriveServiceAccount,
+        ProfileKind::Mega,
+    ]
+    .into_iter()
+    .map(|k| ProviderDto {
+        kind: k,
+        name: k.display_name(),
+        tier: k.tier(),
+        one_click: crate::accounts::oauth_clients::public_client(k).is_some(),
+    })
+    .collect()
 }
 
 #[derive(Serialize)]
-pub struct ProfilesDto {
-    pub profiles: Vec<Profile>,
-    pub bound: Option<String>,
-    pub pending_vault: Option<String>,
+pub struct AccountDto {
+    #[serde(flatten)]
+    pub profile: Profile,
+    /// Names of the vaults that use the account.
+    pub vaults: Vec<String>,
 }
 
 #[tauri::command]
-pub fn list_profiles(core: Core<'_>) -> ProfilesDto {
+pub fn list_profiles(core: Core<'_>) -> Vec<AccountDto> {
     let cfg = core.config();
-    ProfilesDto {
-        bound: profiles::bound_profile_id(&cfg).map(String::from),
-        profiles: cfg.profiles,
-        pending_vault: core.pending_vault.lock().unwrap().clone(),
-    }
+    cfg.accounts
+        .iter()
+        .map(|p| AccountDto {
+            profile: p.clone(),
+            vaults: profiles::vaults_using(&cfg, &p.id),
+        })
+        .collect()
 }
 
 #[tauri::command]
@@ -328,10 +406,18 @@ pub async fn start_oauth(app: AppHandle, core: Core<'_>, input: OauthInput) -> R
         .cloned()
         .ok_or("Account not found")?;
     core.persist(cfg, None).await?;
-    // A successful re-login clears an auth pause.
+    // A successful re-login clears the auth pause of the account's vaults.
     if let Some(c) = core.coord.get() {
-        if c.status().paused == Some(PauseReason::AuthError) {
-            c.set_paused(None);
+        let st = c.status();
+        for v in core
+            .config()
+            .vaults
+            .iter()
+            .filter(|v| v.account_id == out.id)
+        {
+            if st.vault(&v.id).and_then(|s| s.paused) == Some(PauseReason::AuthError) {
+                c.set_paused(&v.id, None);
+            }
         }
     }
     Ok(out)
@@ -384,8 +470,9 @@ pub async fn rename_profile(core: Core<'_>, id: String, label: String) -> Res<()
     core.persist(cfg, None).await
 }
 
+/// Change an account's vault root (vault-browser spec); vaults outside it are refused.
 #[tauri::command]
-pub async fn set_profile_target(
+pub async fn set_account_root(
     core: Core<'_>,
     id: String,
     input: String,
@@ -394,11 +481,12 @@ pub async fn set_profile_target(
     let mut cfg = core.config();
     let kind = profiles::find(&cfg, &id).ok_or("Account not found")?.kind;
     let t = profiles::parse_target(kind, &input, as_folder_ref)?;
-    profiles::set_target(&mut cfg, &id, t.clone())?;
+    profiles::set_root(&mut cfg, &id, t.clone())?;
     core.persist(cfg, None).await?;
     Ok(t)
 }
 
+/// Validate an account against its vault root (created when missing and confirmed).
 #[tauri::command]
 pub async fn validate_profile(
     app: AppHandle,
@@ -408,14 +496,10 @@ pub async fn validate_profile(
 ) -> Res<ValidationReport> {
     let cfg = core.config();
     let p = profiles::find(&cfg, &id).ok_or("Account not found")?;
-    let target = p
-        .target
-        .clone()
-        .ok_or("Choose the remote folder for this account first")?;
     let res = coord(&core)?
         .request(Job::Validate(ValidateArgs {
             profile_id: id.clone(),
-            target: target.clone(),
+            target: p.root.clone(),
             create_missing,
         }))
         .await;
@@ -426,33 +510,118 @@ pub async fn validate_profile(
     };
     if report.passed {
         let mut cfg = core.config();
-        profiles::mark_validated(
-            &mut cfg,
-            &id,
-            &target,
-            report.validated_at.as_deref().unwrap_or(""),
-        )?;
+        profiles::mark_validated(&mut cfg, &id, report.validated_at.as_deref().unwrap_or(""))?;
         core.persist(cfg, None).await?;
     }
     let _ = app.emit("profiles://changed", ());
     Ok(report)
 }
 
+// ---- vault browser ----------------------------------------------------------------------
+
+/// List a folder of an account (two levels deep, vaults marked). Only the vault root and
+/// what is below it can be listed; the root is created on its first listing.
 #[tauri::command]
-pub async fn bind_profile(core: Core<'_>, id: String) -> Res<SaveResult> {
-    let before = core.fingerprint();
-    let mut cfg = core.config();
-    let pending = core.pending_vault.lock().unwrap().clone();
-    let changed = profiles::bind_profile(&mut cfg, &id, pending.as_deref())?;
-    core.persist(cfg, None).await?;
-    *core.pending_vault.lock().unwrap() = None;
-    if changed && before.is_some() {
-        coord(&core)?.set_paused(Some(PauseReason::BaselineChanged));
+pub async fn list_remote(
+    core: Core<'_>,
+    account_id: String,
+    path: Option<String>,
+) -> Res<Vec<RemoteEntry>> {
+    let cfg = core.config();
+    let acc = profiles::find(&cfg, &account_id).ok_or("Account not found")?;
+    let root = acc.root.path.trim_matches('/').to_string();
+    let path = path
+        .map(|p| p.trim_matches('/').to_string())
+        .unwrap_or_else(|| root.clone());
+    if !profiles::is_under(&root, &path) {
+        return Err("Only the vault folder of this account can be browsed".into());
     }
-    Ok(SaveResult {
-        resync_required: changed,
-    })
+    if path == root && !root.is_empty() {
+        // Idempotent: creates the root (e.g. `/Obsidian`) when it does not exist yet.
+        rclone_simple(
+            &core,
+            crate::rclone::args::mkdir(&crate::app_state::remote_string(&account_id, &root)),
+        )
+        .await?;
+    }
+    match coord(&core)?
+        .request(Job::List(ListArgs { account_id, path }))
+        .await
+    {
+        JobResult::Listing(Ok(entries)) => Ok(entries),
+        JobResult::Listing(Err(cause)) => Err(cause.cause),
+        JobResult::Rejected(r) => Err(rejection_text(&r)),
+        _ => Err("Unexpected result".into()),
+    }
 }
+
+#[derive(Serialize, Clone)]
+pub struct DropProgress {
+    pub vault_id: String,
+    pub file: String,
+    pub copied: u64,
+    pub total: u64,
+}
+
+/// Copy dropped files into a vault's local folder (never overwriting), then sync it.
+#[tauri::command]
+pub async fn drop_files(
+    app: AppHandle,
+    core: Core<'_>,
+    vault_id: String,
+    files: Vec<String>,
+    subfolder: Option<String>,
+) -> Res<Vec<String>> {
+    let cfg = core.config();
+    let v = cfg.vault(&vault_id).ok_or("Vault not found")?.clone();
+    let kind = cfg.account(&v.account_id).ok_or("Account not found")?.kind;
+    let mut dest = std::path::PathBuf::from(&v.local_path);
+    if let Some(sub) = subfolder.filter(|s| !s.trim().is_empty()) {
+        if sub
+            .split(['/', '\\'])
+            .any(|seg| seg == ".." || seg.is_empty())
+        {
+            return Err("Invalid destination folder".into());
+        }
+        dest = dest.join(sub);
+    }
+    // Refuse up front so nothing is half-copied when one file is too big.
+    for f in &files {
+        let len = std::fs::metadata(f).map(|m| m.len()).unwrap_or(0);
+        library::check_size(kind, len)?;
+    }
+    let mut out = vec![];
+    for f in files {
+        let (app2, vid, name) = (app.clone(), vault_id.clone(), f.clone());
+        let dest = dest.clone();
+        let res = tauri::async_runtime::spawn_blocking(move || {
+            let mut last = std::time::Instant::now() - std::time::Duration::from_secs(1);
+            library::copy_into(std::path::Path::new(&name), &dest, kind, |copied, total| {
+                if copied == total || last.elapsed() >= std::time::Duration::from_millis(200) {
+                    last = std::time::Instant::now();
+                    let _ = app2.emit(
+                        "drop://progress",
+                        DropProgress {
+                            vault_id: vid.clone(),
+                            file: name.clone(),
+                            copied,
+                            total,
+                        },
+                    );
+                }
+            })
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        out.push(res.to_string_lossy().into_owned());
+    }
+    if let Some(c) = core.coord.get() {
+        c.submit(Job::Sync(vault_id, SyncKind::Manual));
+    }
+    Ok(out)
+}
+
+// ---- sync jobs --------------------------------------------------------------------------
 
 #[derive(Serialize)]
 pub struct PreviewDto {
@@ -461,8 +630,14 @@ pub struct PreviewDto {
 }
 
 #[tauri::command]
-pub async fn preview_resync(core: Core<'_>) -> Res<PreviewDto> {
-    match coord(&core)?.request(Job::Preview { resync: true }).await {
+pub async fn preview_resync(core: Core<'_>, vault_id: String) -> Res<PreviewDto> {
+    match coord(&core)?
+        .request(Job::Preview {
+            vault: vault_id,
+            resync: true,
+        })
+        .await
+    {
         JobResult::Preview(summary, preview) => Ok(PreviewDto { summary, preview }),
         JobResult::Rejected(r) => Err(rejection_text(&r)),
         _ => Err("Unexpected result".into()),
@@ -478,18 +653,34 @@ async fn run_job(core: &AppCore, job: Job) -> Res<RunSummary> {
 }
 
 #[tauri::command]
-pub async fn run_resync(core: Core<'_>) -> Res<RunSummary> {
-    run_job(&core, Job::Resync).await
+pub async fn run_resync(core: Core<'_>, vault_id: String) -> Res<RunSummary> {
+    run_job(&core, Job::Resync(vault_id)).await
 }
 
 #[tauri::command]
-pub async fn confirm_deletions(core: Core<'_>) -> Res<RunSummary> {
-    run_job(&core, Job::ForceDeletions).await
+pub async fn confirm_deletions(core: Core<'_>, vault_id: String) -> Res<RunSummary> {
+    run_job(&core, Job::ForceDeletions(vault_id)).await
 }
 
 #[tauri::command]
-pub async fn sync_now(core: Core<'_>) -> Res<RunSummary> {
-    run_job(&core, Job::Sync(SyncKind::Manual)).await
+pub async fn sync_now(core: Core<'_>, vault_id: String) -> Res<RunSummary> {
+    run_job(&core, Job::Sync(vault_id, SyncKind::Manual)).await
+}
+
+/// Request a sync of every vault that is not paused.
+#[tauri::command]
+pub fn sync_all(core: Core<'_>) -> Res<()> {
+    let c = coord(&core)?;
+    let st = c.status();
+    for id in AppCore::vault_order(&core.config()) {
+        if st
+            .vault(&id)
+            .is_some_and(|v| v.paused.is_none() && v.initialized)
+        {
+            c.submit(Job::Sync(id, SyncKind::Manual));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -501,10 +692,27 @@ pub struct OpenResult {
     pub download_url: &'static str,
 }
 
-/// Open Obsidian on the vault, with the installation and registration checks.
-pub fn open_obsidian_now(app: &AppHandle, core: &AppCore) -> Res<OpenResult> {
-    let cfg = core.config();
-    let vault = cfg.vault.as_ref().ok_or("Finish setup first")?.path.clone();
+/// Open Obsidian on a vault, with the installation and registration checks. The vault becomes
+/// the last used one.
+pub fn open_obsidian_now(app: &AppHandle, core: &AppCore, vault_id: &str) -> Res<OpenResult> {
+    let vault = {
+        let mut cfg = core.config.write().unwrap();
+        let path = cfg
+            .vault(vault_id)
+            .ok_or("Vault not found")?
+            .local_path
+            .clone();
+        if cfg.last_used_vault.as_deref() != Some(vault_id) {
+            cfg.last_used_vault = Some(vault_id.to_string());
+            if let Err(e) = store::save_config(&core.paths, &cfg) {
+                log::warn!("could not save the last used vault: {e}");
+            }
+        }
+        path
+    };
+    if let Some(c) = core.coord.get() {
+        c.config_changed();
+    }
     let installed = launch::obsidian_installed();
     let registration = registry::check(&vault);
     let mut opened = false;
@@ -525,9 +733,38 @@ pub fn open_obsidian_now(app: &AppHandle, core: &AppCore) -> Res<OpenResult> {
     })
 }
 
+/// "Open in Obsidian" on a vault: directly when Obsidian runs (periodic syncs cover it),
+/// otherwise after its pre-launch sync.
 #[tauri::command]
-pub async fn open_obsidian(app: AppHandle, core: Core<'_>) -> Res<OpenResult> {
-    open_obsidian_now(&app, &core)
+pub async fn open_vault(
+    app: AppHandle,
+    core: Core<'_>,
+    vault_id: String,
+) -> Res<Option<OpenResult>> {
+    let running = core
+        .coord
+        .get()
+        .map(|c| c.status().obsidian_running)
+        .unwrap_or(false);
+    if running {
+        return open_obsidian_now(&app, &core, &vault_id).map(Some);
+    }
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn(crate::startup_flow::prelaunch_and_open(app, core, vault_id));
+    Ok(None)
+}
+
+#[tauri::command]
+pub fn show_vault_folder(app: AppHandle, core: Core<'_>, vault_id: String) -> Res<()> {
+    let path = core
+        .config()
+        .vault(&vault_id)
+        .ok_or("Vault not found")?
+        .local_path
+        .clone();
+    app.opener()
+        .open_path(path, None::<&str>)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -597,6 +834,7 @@ pub fn open_external(app: AppHandle, which: String) -> Res<()> {
     let url = match which.as_str() {
         "obsidian_download" => launch::OBSIDIAN_DOWNLOAD_URL,
         "readme_accounts" => "https://github.com/federicocunico/obsidian-sync#accounts",
+        "privacy" => "https://github.com/federicocunico/obsidian-sync/blob/main/PRIVACY.md",
         "readme_install" => "https://github.com/federicocunico/obsidian-sync#install",
         _ => return Err("Unknown link".into()),
     };
@@ -607,15 +845,22 @@ pub fn open_external(app: AppHandle, which: String) -> Res<()> {
 
 /// Pre-launch decision screen actions.
 #[tauri::command]
-pub async fn prelaunch_action(app: AppHandle, core: Core<'_>, action: String) -> Res<()> {
+pub async fn prelaunch_action(
+    app: AppHandle,
+    core: Core<'_>,
+    action: String,
+    vault_id: String,
+) -> Res<()> {
     match action.as_str() {
         "retry" => {
             let core = core.inner().clone();
-            tauri::async_runtime::spawn(crate::startup_flow::prelaunch_and_open(app, core));
+            tauri::async_runtime::spawn(crate::startup_flow::prelaunch_and_open(
+                app, core, vault_id,
+            ));
             Ok(())
         }
         "open_anyway" => {
-            let r = open_obsidian_now(&app, &core)?;
+            let r = open_obsidian_now(&app, &core, &vault_id)?;
             *core.boot.lock().unwrap() = Boot::Resident;
             crate::startup_flow::emit_boot(&app, &core);
             if r.opened && r.registration != registry::Registration::NotRegistered {
@@ -627,10 +872,14 @@ pub async fn prelaunch_action(app: AppHandle, core: Core<'_>, action: String) ->
     }
 }
 
-/// Wizard finished its initial resync: continue into the standard launch.
+/// A vault finished its initial resync: open it and continue into the standard launch.
 #[tauri::command]
-pub async fn finish_onboarding(app: AppHandle, core: Core<'_>) -> Res<OpenResult> {
-    let r = open_obsidian_now(&app, &core)?;
+pub async fn finish_onboarding(
+    app: AppHandle,
+    core: Core<'_>,
+    vault_id: String,
+) -> Res<OpenResult> {
+    let r = open_obsidian_now(&app, &core, &vault_id)?;
     *core.boot.lock().unwrap() = Boot::Resident;
     crate::startup_flow::emit_boot(&app, &core);
     Ok(r)

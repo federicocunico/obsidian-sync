@@ -1,12 +1,15 @@
-//! System tray icon and menu (tray-ui spec; design D13).
+//! System tray icon and menu: overall status, one submenu per vault (tray-ui spec).
 
+use std::sync::{Arc, Mutex};
 use tauri::image::Image;
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+
+use tauri::menu::{IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
 use tauri::{AppHandle, Manager, Wry};
 
+use crate::app_state::AppCore;
 use crate::sync::classify::Outcome;
-use crate::sync::coordinator::Status;
+use crate::sync::coordinator::{Status, VaultStatus};
 
 pub const TRAY_ID: &str = "main-tray";
 
@@ -18,50 +21,97 @@ pub enum TrayState {
     Error,
 }
 
-/// Icon state and status text for a coordinator snapshot. Pure for unit tests.
-pub fn describe(s: &Status) -> (TrayState, String) {
-    if s.running.is_some() {
-        return (TrayState::Syncing, "Syncing…".into());
+fn severity(t: TrayState) -> u8 {
+    match t {
+        TrayState::Ok => 0,
+        TrayState::Warning => 1,
+        TrayState::Syncing => 2,
+        TrayState::Error => 3,
     }
-    if s.quitting {
-        return (TrayState::Syncing, "Finishing sync…".into());
+}
+
+/// State and entry text of one vault, e.g. "Lavoro — 14:32 ✓". Pure for unit tests.
+pub fn describe_vault(s: &Status, v: &VaultStatus, name: &str) -> (TrayState, String) {
+    if s.running_vault.as_deref() == Some(v.id.as_str()) {
+        return (TrayState::Syncing, format!("{name} — Syncing…"));
     }
-    if let Some(e) = &s.engine_error {
-        return (TrayState::Error, e.clone());
+    if v.paused.is_some() {
+        return (
+            TrayState::Error,
+            format!("{name} — Sync paused — action required"),
+        );
     }
-    if s.paused.is_some() {
-        return (TrayState::Error, "Sync paused — action required".into());
-    }
-    let Some(last) = &s.last else {
-        return (TrayState::Ok, "Not synced yet".into());
+    let Some(last) = &v.last else {
+        return (TrayState::Ok, format!("{name} — not synced yet"));
     };
     let time = chrono::DateTime::parse_from_rfc3339(&last.started_at)
         .map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string())
         .unwrap_or_default();
     match last.outcome {
         Outcome::Success if last.hazards.is_empty() => {
-            (TrayState::Ok, format!("Last sync: {time} ✓"))
+            (TrayState::Ok, format!("{name} — {time} ✓"))
         }
         Outcome::Success => (
             TrayState::Warning,
-            format!("Last sync: {time} — filename warnings"),
+            format!("{name} — {time}, filename warnings"),
         ),
         Outcome::SuccessWithConflicts => {
-            (TrayState::Warning, format!("Last sync: {time} — conflicts"))
+            (TrayState::Warning, format!("{name} — {time}, conflicts"))
         }
         Outcome::TransientError | Outcome::Cancelled => (
             TrayState::Warning,
-            format!("Last sync failed: {time} — will retry"),
+            format!("{name} — failed {time}, will retry"),
         ),
-        Outcome::QuotaExceeded => (
-            TrayState::Error,
-            format!("Last sync failed: {time} — storage full"),
-        ),
-        _ => (
-            TrayState::Error,
-            format!("Last sync failed: {time} — needs attention"),
-        ),
+        Outcome::QuotaExceeded => (TrayState::Error, format!("{name} — storage full")),
+        _ => (TrayState::Error, format!("{name} — needs attention")),
     }
+}
+
+/// Icon state (most severe among vaults) and overall status text. Pure for unit tests.
+pub fn describe(s: &Status, name: &dyn Fn(&str) -> String) -> (TrayState, String) {
+    if s.quitting {
+        return (TrayState::Syncing, "Finishing sync…".into());
+    }
+    if let Some(e) = &s.engine_error {
+        return (TrayState::Error, e.clone());
+    }
+    let states: Vec<TrayState> = s
+        .vaults
+        .iter()
+        .map(|v| describe_vault(s, v, &name(&v.id)).0)
+        .collect();
+    let worst = states
+        .iter()
+        .copied()
+        .max_by_key(|t| severity(*t))
+        .unwrap_or(TrayState::Ok);
+    let attention = states.iter().filter(|t| **t == TrayState::Error).count();
+    let text = if attention > 0 {
+        if attention == 1 {
+            "1 vault needs attention".to_string()
+        } else {
+            format!("{attention} vaults need attention")
+        }
+    } else if s.running.is_some() {
+        match s.running_vault.as_deref() {
+            Some(v) => format!("Syncing {}…", name(v)),
+            None => "Working…".into(),
+        }
+    } else if s.vaults.is_empty() {
+        "No vaults yet".into()
+    } else if worst == TrayState::Warning {
+        "Some vaults have warnings".into()
+    } else {
+        "All vaults up to date".into()
+    };
+    (
+        if attention > 0 {
+            TrayState::Error
+        } else {
+            worst
+        },
+        text,
+    )
 }
 
 fn icon_bytes(state: TrayState) -> &'static [u8] {
@@ -85,36 +135,126 @@ fn icon_bytes(state: TrayState) -> &'static [u8] {
     }
 }
 
+struct VaultItems {
+    id: String,
+    status: MenuItem<Wry>,
+    sync_now: MenuItem<Wry>,
+}
+
 pub struct TrayHandles {
     pub tray: TrayIcon<Wry>,
-    pub status: MenuItem<Wry>,
-    pub sync_now: MenuItem<Wry>,
+    inner: Mutex<Option<MenuHandles>>,
+}
+
+struct MenuHandles {
+    /// (id, name) pairs the menu was built for.
+    key: Vec<(String, String)>,
+    status: MenuItem<Wry>,
+    vaults: Vec<VaultItems>,
+}
+
+/// The vaults of the library as (id, name), last used first.
+fn vault_names(app: &AppHandle) -> Vec<(String, String)> {
+    let Some(core) = app.try_state::<Arc<AppCore>>() else {
+        return vec![];
+    };
+    let cfg = core.config();
+    AppCore::vault_order(&cfg)
+        .into_iter()
+        .filter_map(|id| cfg.vault(&id).map(|v| (id.clone(), v.name.clone())))
+        .collect()
+}
+
+fn build_menu(
+    app: &AppHandle,
+    key: Vec<(String, String)>,
+) -> tauri::Result<(Menu<Wry>, MenuHandles)> {
+    let status = MenuItem::with_id(app, "status", "Starting…", false, None::<&str>)?;
+    let mut items: Vec<Box<dyn IsMenuItem<Wry>>> = vec![
+        Box::new(status.clone()),
+        Box::new(PredefinedMenuItem::separator(app)?),
+    ];
+    let mut vaults = vec![];
+    for (id, name) in &key {
+        let st = MenuItem::with_id(app, format!("vault:{id}:status"), name, false, None::<&str>)?;
+        let open = MenuItem::with_id(
+            app,
+            format!("vault:{id}:open"),
+            "Open in Obsidian",
+            true,
+            None::<&str>,
+        )?;
+        let sync = MenuItem::with_id(
+            app,
+            format!("vault:{id}:sync"),
+            "Sync now",
+            true,
+            None::<&str>,
+        )?;
+        let sub = Submenu::with_items(app, name, true, &[&st, &open, &sync])?;
+        items.push(Box::new(sub));
+        vaults.push(VaultItems {
+            id: id.clone(),
+            status: st,
+            sync_now: sync,
+        });
+    }
+    if !key.is_empty() {
+        items.push(Box::new(PredefinedMenuItem::separator(app)?));
+    }
+    items.push(Box::new(MenuItem::with_id(
+        app,
+        "sync_all",
+        "Sync all",
+        !key.is_empty(),
+        None::<&str>,
+    )?));
+    items.push(Box::new(MenuItem::with_id(
+        app,
+        "manager",
+        "Open Obsidian Manager",
+        true,
+        None::<&str>,
+    )?));
+    items.push(Box::new(MenuItem::with_id(
+        app,
+        "logs",
+        "Logs",
+        true,
+        None::<&str>,
+    )?));
+    items.push(Box::new(MenuItem::with_id(
+        app,
+        "quit",
+        "Quit",
+        true,
+        None::<&str>,
+    )?));
+    let refs: Vec<&dyn IsMenuItem<Wry>> = items.iter().map(|b| b.as_ref()).collect();
+    let menu = Menu::with_items(app, &refs)?;
+    Ok((
+        menu,
+        MenuHandles {
+            key,
+            status,
+            vaults,
+        },
+    ))
 }
 
 pub fn build(app: &AppHandle) -> tauri::Result<TrayHandles> {
-    let status = MenuItem::with_id(app, "status", "Starting…", false, None::<&str>)?;
-    let sync_now = MenuItem::with_id(app, "sync_now", "Sync now", true, None::<&str>)?;
-    let open = MenuItem::with_id(app, "open_obsidian", "Open Obsidian", true, None::<&str>)?;
-    let settings = MenuItem::with_id(app, "settings", "Settings", true, None::<&str>)?;
-    let logs = MenuItem::with_id(app, "logs", "Logs", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-    let sep = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(
-        app,
-        &[&status, &sep, &sync_now, &open, &settings, &logs, &quit],
-    )?;
+    let (menu, handles) = build_menu(app, vault_names(app))?;
     let tray = TrayIconBuilder::with_id(TRAY_ID)
         .icon(Image::from_bytes(icon_bytes(TrayState::Ok))?)
         .icon_as_template(cfg!(target_os = "macos"))
-        .tooltip("Obsidian GDrive Launcher")
+        .tooltip("Obsidian Manager")
         .menu(&menu)
         .show_menu_on_left_click(true)
         .on_menu_event(|app, ev| crate::startup_flow::on_tray_menu(app, ev.id().as_ref()))
         .build(app)?;
     Ok(TrayHandles {
         tray,
-        status,
-        sync_now,
+        inner: Mutex::new(Some(handles)),
     })
 }
 
@@ -122,15 +262,43 @@ pub fn update(app: &AppHandle, s: &Status) {
     let Some(h) = app.try_state::<TrayHandles>() else {
         return;
     };
-    let (state, text) = describe(s);
-    let _ = h.status.set_text(&text);
-    // When action is needed the status entry links to the recovery screen.
-    let _ = h
-        .status
-        .set_enabled(s.paused.is_some() || state == TrayState::Error);
-    let _ = h.sync_now.set_enabled(
-        s.paused.is_none() && s.engine_error.is_none() && s.initialized && !s.quitting,
-    );
+    let names = vault_names(app);
+    let mut guard = h.inner.lock().unwrap();
+    // Rebuild the menu only when the library changed (adding/removing/renaming a vault).
+    if guard.as_ref().map(|m| &m.key) != Some(&names) {
+        match build_menu(app, names.clone()) {
+            Ok((menu, handles)) => {
+                let _ = h.tray.set_menu(Some(menu));
+                *guard = Some(handles);
+            }
+            Err(e) => log::warn!("tray menu rebuild failed: {e}"),
+        }
+    }
+    let Some(m) = guard.as_ref() else {
+        return;
+    };
+    let name_of = |id: &str| {
+        names
+            .iter()
+            .find(|(i, _)| i == id)
+            .map(|(_, n)| n.clone())
+            .unwrap_or_else(|| id.to_string())
+    };
+    let (state, text) = describe(s, &name_of);
+    let _ = m.status.set_text(&text);
+    // When action is needed the status entry opens the library.
+    let _ = m.status.set_enabled(state == TrayState::Error);
+    for item in &m.vaults {
+        let Some(v) = s.vault(&item.id) else {
+            continue;
+        };
+        let (vs, vtext) = describe_vault(s, v, &name_of(&item.id));
+        let _ = item.status.set_text(&vtext);
+        let _ = item.status.set_enabled(vs == TrayState::Error);
+        let _ = item.sync_now.set_enabled(
+            v.paused.is_none() && v.initialized && s.engine_error.is_none() && !s.quitting,
+        );
+    }
     if let Ok(img) = Image::from_bytes(icon_bytes(state)) {
         let _ = h.tray.set_icon(Some(img));
         #[cfg(target_os = "macos")]
@@ -164,35 +332,86 @@ mod tests {
         })
     }
 
-    #[test]
-    fn states_and_text() {
-        let mut s = Status {
-            last: last(Outcome::Success),
+    fn vs(id: &str, o: Option<Outcome>) -> VaultStatus {
+        VaultStatus {
+            id: id.into(),
+            last: o.and_then(last),
+            initialized: true,
             ..Default::default()
-        };
-        let (st, text) = describe(&s);
+        }
+    }
+
+    fn name(id: &str) -> String {
+        match id {
+            "l" => "Lavoro".into(),
+            _ => "Personale".into(),
+        }
+    }
+
+    #[test]
+    fn vault_entries() {
+        let s = Status::default();
+        let (st, text) = describe_vault(&s, &vs("l", Some(Outcome::Success)), "Lavoro");
         assert_eq!(st, TrayState::Ok);
         assert!(
-            text.starts_with("Last sync: ") && text.ends_with('✓'),
+            text.starts_with("Lavoro — ") && text.ends_with('✓'),
             "{text}"
         );
-        s.running = Some("periodic".into());
-        assert_eq!(describe(&s), (TrayState::Syncing, "Syncing…".into()));
-        s.running = None;
-        s.paused = Some(PauseReason::NeedsResync);
-        s.last = last(Outcome::NeedsResync);
+        let mut p = vs("p", Some(Outcome::NeedsResync));
+        p.paused = Some(PauseReason::NeedsResync);
         assert_eq!(
-            describe(&s),
-            (TrayState::Error, "Sync paused — action required".into())
+            describe_vault(&s, &p, "Personale"),
+            (
+                TrayState::Error,
+                "Personale — Sync paused — action required".into()
+            )
         );
-        s.paused = None;
-        s.last = last(Outcome::SuccessWithConflicts);
-        assert_eq!(describe(&s).0, TrayState::Warning);
-        s.last = last(Outcome::TransientError);
-        assert_eq!(describe(&s).0, TrayState::Warning);
-        s.last = last(Outcome::EngineError);
-        let (st, text) = describe(&s);
-        assert_eq!(st, TrayState::Error);
-        assert!(text.starts_with("Last sync failed: ") && text.ends_with("needs attention"));
+        assert_eq!(
+            describe_vault(&s, &vs("p", Some(Outcome::SuccessWithConflicts)), "P").0,
+            TrayState::Warning
+        );
+        assert_eq!(
+            describe_vault(&s, &vs("p", Some(Outcome::EngineError)), "P").1,
+            "P — needs attention"
+        );
+        let running = Status {
+            running: Some("manual".into()),
+            running_vault: Some("l".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            describe_vault(&running, &vs("l", None), "Lavoro"),
+            (TrayState::Syncing, "Lavoro — Syncing…".into())
+        );
+    }
+
+    #[test]
+    fn overall_uses_most_severe_state() {
+        let mut p = vs("p", Some(Outcome::NeedsResync));
+        p.paused = Some(PauseReason::NeedsResync);
+        let mut s = Status {
+            vaults: vec![vs("l", Some(Outcome::Success)), p],
+            ..Default::default()
+        };
+        assert_eq!(
+            describe(&s, &name),
+            (TrayState::Error, "1 vault needs attention".into())
+        );
+        s.vaults[1].paused = None;
+        s.vaults[1].last = last(Outcome::Success);
+        assert_eq!(
+            describe(&s, &name),
+            (TrayState::Ok, "All vaults up to date".into())
+        );
+        s.running = Some("periodic".into());
+        s.running_vault = Some("l".into());
+        assert_eq!(
+            describe(&s, &name),
+            (TrayState::Syncing, "Syncing Lavoro…".into())
+        );
+        s.running = None;
+        s.running_vault = None;
+        s.vaults[0].last = last(Outcome::TransientError);
+        assert_eq!(describe(&s, &name).0, TrayState::Warning);
     }
 }

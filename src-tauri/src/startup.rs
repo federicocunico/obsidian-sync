@@ -1,17 +1,29 @@
-//! Boot decision (design D12): onboarding at the right step, or the standard launch flow.
+//! Boot decision (obsidian-manager-multicloud onboarding and launcher specs): first-run flow
+//! at the right step, or the standard launch flow on the last used initialized vault.
 
 use serde::Serialize;
 
 use crate::config::store::Loaded;
-use crate::config::{Config, State};
+use crate::config::Config;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WizardStep {
-    Vault,
+    /// "Connect an account".
     Account,
-    Interval,
+    /// Vault browser at the account's root: open or create a first vault.
+    ChooseVault,
+    /// A vault's initial resync never completed.
     InitialResync,
+}
+
+/// Per-vault baseline status used by [`decide`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VaultInit {
+    /// Initialized for the current fingerprint.
+    pub initialized: bool,
+    /// Was initialized, but for another fingerprint (settings changed).
+    pub stale: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -19,101 +31,141 @@ pub enum WizardStep {
 pub enum BootDecision {
     Onboarding {
         step: WizardStep,
+        /// The vault the step is about (initial resync).
+        vault: Option<String>,
         /// Shown to the user (e.g. why the config was reset).
         notice: Option<String>,
     },
-    Launch,
+    /// Pre-launch sync of `vault`, then open it; `needs_resync` lists vaults still waiting for
+    /// their initial resync (they do not block the others).
+    Launch {
+        vault: String,
+        needs_resync: Vec<String>,
+    },
 }
 
-/// Decide where startup goes. `fingerprint` is the current config's baseline fingerprint.
-pub fn decide(loaded: &Loaded<Config>, state: &State, fingerprint: Option<&str>) -> BootDecision {
+/// Decide where startup goes. `init` reports each vault's baseline status.
+pub fn decide(loaded: &Loaded<Config>, init: impl Fn(&str) -> VaultInit) -> BootDecision {
+    let onboarding = |step, vault, notice| BootDecision::Onboarding {
+        step,
+        vault,
+        notice,
+    };
     let cfg = match loaded {
-        Loaded::Missing => {
-            return BootDecision::Onboarding {
-                step: WizardStep::Vault,
-                notice: None,
-            };
-        }
+        Loaded::Missing => return onboarding(WizardStep::Account, None, None),
         Loaded::Corrupt { backup, error } => {
-            return BootDecision::Onboarding {
-                step: WizardStep::Vault,
-                notice: Some(format!(
+            return onboarding(
+                WizardStep::Account,
+                None,
+                Some(format!(
                     "The saved configuration could not be read ({error}). It was kept as {} and setup starts again.",
                     backup.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
                 )),
-            };
+            );
         }
         Loaded::Ok(c) => c,
     };
-    let Some(vault) = &cfg.vault else {
-        return BootDecision::Onboarding {
-            step: WizardStep::Vault,
-            notice: None,
+    if cfg.vaults.is_empty() {
+        let step = if cfg.accounts.iter().any(|a| a.validated_at.is_some()) {
+            WizardStep::ChooseVault
+        } else {
+            WizardStep::Account
         };
-    };
-    let bound_ok = cfg
-        .profiles
+        return onboarding(step, None, None);
+    }
+    // Last used first, then library order.
+    let mut order: Vec<&str> = vec![];
+    if let Some(l) = cfg
+        .last_used_vault
+        .as_deref()
+        .filter(|l| cfg.vault(l).is_some())
+    {
+        order.push(l);
+    }
+    order.extend(
+        cfg.vaults
+            .iter()
+            .map(|v| v.id.as_str())
+            .filter(|id| Some(*id) != cfg.last_used_vault.as_deref()),
+    );
+    let needs_resync: Vec<String> = order
         .iter()
-        .any(|p| p.id == vault.profile_id && p.validated_at.is_some());
-    if !bound_ok {
-        return BootDecision::Onboarding {
-            step: WizardStep::Account,
-            notice: None,
-        };
+        .filter(|id| !init(id).initialized)
+        .map(|s| s.to_string())
+        .collect();
+    match order.iter().find(|id| init(id).initialized) {
+        Some(v) => BootDecision::Launch {
+            vault: v.to_string(),
+            needs_resync,
+        },
+        None => {
+            let v = order[0];
+            let notice = init(v).stale.then(|| {
+                "The vault, account, remote folder or exclusions changed since the last sync. Review the preview and run the initial sync again.".to_string()
+            });
+            onboarding(WizardStep::InitialResync, Some(v.to_string()), notice)
+        }
     }
-    if !state.is_initialized_for(fingerprint) {
-        let notice = (state.initialized).then(|| {
-            "The vault, account, remote folder or exclusions changed since the last sync. Review the preview and run the initial sync again.".to_string()
-        });
-        return BootDecision::Onboarding {
-            step: WizardStep::InitialResync,
-            notice,
-        };
-    }
-    BootDecision::Launch
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{Profile, ProfileKind, RemoteTarget, VaultBinding};
+    use crate::config::{Profile, ProfileKind, Vault};
 
-    fn cfg(validated: bool) -> Config {
+    fn account(validated: bool) -> Profile {
+        Profile {
+            id: "p".into(),
+            label: "P".into(),
+            kind: ProfileKind::DropboxOauth,
+            client_email: None,
+            shared_drive_id: None,
+            custom_client: false,
+            identity: None,
+            root: Default::default(),
+            drive_id: None,
+            app_client: false,
+            validated_at: validated.then(|| "t".into()),
+        }
+    }
+
+    fn vault(id: &str) -> Vault {
+        Vault {
+            id: id.into(),
+            name: id.into(),
+            account_id: "p".into(),
+            remote_path: format!("Obsidian/{id}"),
+            local_path: format!("/v/{id}"),
+            interval_min: 5,
+            extra_excludes: vec![],
+        }
+    }
+
+    fn cfg(vaults: &[&str], last: Option<&str>) -> Config {
         Config {
-            vault: Some(VaultBinding {
-                path: "/v".into(),
-                profile_id: "p".into(),
-                remote_target: RemoteTarget::default(),
-            }),
-            profiles: vec![Profile {
-                id: "p".into(),
-                label: "P".into(),
-                kind: ProfileKind::DropboxOauth,
-                client_email: None,
-                shared_drive_id: None,
-                custom_client: false,
-                identity: None,
-                target: Some(RemoteTarget::default()),
-                validated_at: validated.then(|| "t".into()),
-            }],
+            accounts: vec![account(true)],
+            vaults: vaults.iter().map(|v| vault(v)).collect(),
+            last_used_vault: last.map(String::from),
             ..Config::default()
         }
     }
 
-    fn init(fp: &str) -> State {
-        State {
-            initialized: true,
-            baseline_fingerprint: Some(fp.into()),
-            ..State::default()
-        }
-    }
+    const NEW: VaultInit = VaultInit {
+        initialized: false,
+        stale: false,
+    };
+    const OK: VaultInit = VaultInit {
+        initialized: true,
+        stale: false,
+    };
 
     #[test]
-    fn fresh_install() {
+    fn fresh_install_starts_at_account() {
         assert_eq!(
-            decide(&Loaded::Missing, &State::default(), None),
+            decide(&Loaded::Missing, |_| NEW),
             BootDecision::Onboarding {
-                step: WizardStep::Vault,
+                step: WizardStep::Account,
+                vault: None,
                 notice: None
             }
         );
@@ -126,33 +178,31 @@ mod tests {
                 backup: "/c/config.json.corrupt-20261129-1".into(),
                 error: "EOF".into(),
             },
-            &State::default(),
-            None,
+            |_| NEW,
         );
         match d {
             BootDecision::Onboarding {
-                step: WizardStep::Vault,
+                step: WizardStep::Account,
                 notice: Some(n),
-            } => {
-                assert!(n.contains("config.json.corrupt-20261129-1") && n.contains("EOF"));
-            }
+                ..
+            } => assert!(n.contains("config.json.corrupt-20261129-1") && n.contains("EOF")),
             other => panic!("{other:?}"),
         }
     }
 
     #[test]
-    fn partial_configs_resume_at_right_step() {
-        let mut c = Config::default();
+    fn account_without_vault_goes_to_vault_browser() {
+        let mut c = cfg(&[], None);
         assert!(matches!(
-            decide(&Loaded::Ok(c.clone()), &State::default(), None),
+            decide(&Loaded::Ok(c.clone()), |_| NEW),
             BootDecision::Onboarding {
-                step: WizardStep::Vault,
+                step: WizardStep::ChooseVault,
                 ..
             }
         ));
-        c = cfg(false);
+        c.accounts[0].validated_at = None;
         assert!(matches!(
-            decide(&Loaded::Ok(c), &State::default(), Some("fp")),
+            decide(&Loaded::Ok(c), |_| NEW),
             BootDecision::Onboarding {
                 step: WizardStep::Account,
                 ..
@@ -163,31 +213,42 @@ mod tests {
     #[test]
     fn interrupted_onboarding_reopens_at_initial_resync() {
         assert_eq!(
-            decide(&Loaded::Ok(cfg(true)), &State::default(), Some("fp")),
+            decide(&Loaded::Ok(cfg(&["a"], None)), |_| NEW),
             BootDecision::Onboarding {
                 step: WizardStep::InitialResync,
+                vault: Some("a".into()),
                 notice: None
             }
         );
-    }
-
-    #[test]
-    fn fingerprint_mismatch_requires_resync() {
-        let d = decide(&Loaded::Ok(cfg(true)), &init("old"), Some("new"));
+        let stale = decide(&Loaded::Ok(cfg(&["a"], None)), |_| VaultInit {
+            initialized: false,
+            stale: true,
+        });
         assert!(matches!(
-            d,
+            stale,
             BootDecision::Onboarding {
-                step: WizardStep::InitialResync,
-                notice: Some(_)
+                notice: Some(_),
+                ..
             }
         ));
     }
 
     #[test]
-    fn initialized_launches() {
+    fn launches_last_used_and_lists_uninitialized_without_blocking() {
+        let c = cfg(&["a", "b", "c"], Some("b"));
         assert_eq!(
-            decide(&Loaded::Ok(cfg(true)), &init("fp"), Some("fp")),
-            BootDecision::Launch
+            decide(&Loaded::Ok(c.clone()), |_| OK),
+            BootDecision::Launch {
+                vault: "b".into(),
+                needs_resync: vec![]
+            }
+        );
+        assert_eq!(
+            decide(&Loaded::Ok(c), |id| if id == "b" { NEW } else { OK }),
+            BootDecision::Launch {
+                vault: "a".into(),
+                needs_resync: vec!["b".into()]
+            }
         );
     }
 }

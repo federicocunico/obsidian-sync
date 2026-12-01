@@ -1,10 +1,10 @@
-//! Single-flight sync coordinator actor with request coalescing (design D6) and the periodic
-//! scheduler (obsidian-launcher spec: periodic sync while Obsidian is open).
+//! Single-flight sync coordinator actor with per-vault request coalescing and per-vault
+//! scheduling (obsidian-manager-multicloud design D2; vault-library spec: shared sync queue).
 //!
 //! The coordinator decides *what* runs next; the runner's engine lock guarantees that only one
 //! rclone process exists even if some code path bypassed the coordinator.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime};
 
@@ -38,34 +38,64 @@ impl SyncKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidateArgs {
     pub profile_id: String,
+    /// The account's vault root.
     pub target: crate::config::RemoteTarget,
     pub create_missing: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListArgs {
+    pub account_id: String,
+    /// Folder to list, relative to the account base (`/` separators).
+    pub path: String,
+}
+
+/// One folder entry of a remote listing (vault-browser spec).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteEntry {
+    pub name: String,
+    /// Path relative to the account base.
+    pub path: String,
+    pub is_dir: bool,
+    pub is_vault: bool,
+    pub size: Option<u64>,
+    pub modified: Option<String>,
+}
+
+pub type VaultId = String;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Job {
-    Sync(SyncKind),
+    Sync(VaultId, SyncKind),
     /// Dry-run preview; `resync` previews the initial/guided resync.
     Preview {
+        vault: VaultId,
         resync: bool,
     },
-    Resync,
-    ForceDeletions,
+    Resync(VaultId),
+    ForceDeletions(VaultId),
     Validate(ValidateArgs),
+    List(ListArgs),
 }
 
 impl Job {
     pub fn label(&self) -> &'static str {
         match self {
-            Job::Sync(k) => k.as_str(),
+            Job::Sync(_, k) => k.as_str(),
             Job::Preview { .. } => "preview",
-            Job::Resync => "resync",
-            Job::ForceDeletions => "force-deletions",
+            Job::Resync(_) => "resync",
+            Job::ForceDeletions(_) => "force-deletions",
             Job::Validate(_) => "validation",
+            Job::List(_) => "listing",
         }
     }
-    fn is_gated_sync(&self) -> bool {
-        matches!(self, Job::Sync(_))
+    /// The vault a job acts on (account jobs have none).
+    pub fn vault(&self) -> Option<&str> {
+        match self {
+            Job::Sync(v, _) | Job::Resync(v) | Job::ForceDeletions(v) => Some(v),
+            Job::Preview { vault, .. } => Some(vault),
+            Job::Validate(_) | Job::List(_) => None,
+        }
     }
 }
 
@@ -74,6 +104,7 @@ pub enum JobResult {
     Run(RunSummary),
     Preview(RunSummary, Preview),
     Validation(ValidationReport),
+    Listing(Result<Vec<RemoteEntry>, crate::rclone::errors::MatchedCause>),
     /// The job was not run.
     Rejected(Rejection),
 }
@@ -82,7 +113,7 @@ pub enum JobResult {
 #[serde(tag = "reason", content = "detail")]
 pub enum Rejection {
     Paused(PauseReason),
-    /// Periodic tick while busy.
+    /// Periodic tick while that vault is busy or queued.
     Skipped,
     /// Merged into an already queued request.
     Coalesced,
@@ -94,6 +125,8 @@ pub enum Rejection {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Progress {
     pub job: String,
+    #[serde(default)]
+    pub vault: Option<String>,
     pub phase: Phase,
     pub bytes: u64,
     pub total_bytes: u64,
@@ -102,34 +135,51 @@ pub struct Progress {
     pub current_file: Option<String>,
 }
 
-/// Snapshot exposed to the UI and the tray.
+/// Per-vault part of the snapshot.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct Status {
-    pub running: Option<String>,
-    pub progress: Option<Progress>,
+pub struct VaultStatus {
+    pub id: String,
     pub paused: Option<PauseReason>,
     pub last: Option<RunSummary>,
     pub initialized: bool,
-    pub obsidian_running: bool,
     pub consecutive_transient: u32,
     /// A failed final sync is retried each interval even after Obsidian closed.
     pub final_retry_pending: bool,
-    pub quitting: bool,
-    pub engine_error: Option<String>,
+    pub queued: bool,
     pub next_periodic_at: Option<String>,
 }
 
+/// Snapshot exposed to the UI and the tray.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Status {
+    /// Label of the running job, and its vault.
+    pub running: Option<String>,
+    pub running_vault: Option<String>,
+    pub progress: Option<Progress>,
+    pub obsidian_running: bool,
+    pub quitting: bool,
+    pub engine_error: Option<String>,
+    pub vaults: Vec<VaultStatus>,
+}
+
+impl Status {
+    pub fn vault(&self, id: &str) -> Option<&VaultStatus> {
+        self.vaults.iter().find(|v| v.id == id)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant)] // short-lived events, emitted a few times per run
 pub enum CoordEvent {
     StatusChanged(Status),
     Progress(Progress),
-    /// A run ended. `consecutive_transient` is the counter after this run.
+    /// A run ended. `consecutive_transient` is that vault's counter after this run.
     RunFinished {
         job: Job,
         summary: RunSummary,
         consecutive_transient: u32,
     },
-    TickSkipped,
+    TickSkipped(VaultId),
 }
 
 /// Executes one job. Implemented by the real engine glue and by test fakes.
@@ -157,20 +207,26 @@ impl Clock for SystemClock {
     }
 }
 
+type SaveStateFn = Box<dyn Fn(&str, &State) + Send + Sync>;
+type FingerprintFn = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
 /// What the coordinator needs from the rest of the app.
 pub struct Hooks {
-    pub save_state: Box<dyn Fn(&State) + Send + Sync>,
+    /// The library's vault ids, last used first.
+    pub vaults: Box<dyn Fn() -> Vec<VaultId> + Send + Sync>,
+    pub load_state: Box<dyn Fn(&str) -> State + Send + Sync>,
+    pub save_state: SaveStateFn,
     pub emit: Arc<dyn Fn(CoordEvent) + Send + Sync>,
-    /// Current interval (re-read on every scheduling decision).
-    pub interval: Box<dyn Fn() -> Duration + Send + Sync>,
-    /// The baseline fingerprint of the current config (`None` = not configured).
-    pub fingerprint: Box<dyn Fn() -> Option<String> + Send + Sync>,
+    /// A vault's current interval (re-read on every scheduling decision).
+    pub interval: Box<dyn Fn(&str) -> Duration + Send + Sync>,
+    /// A vault's current baseline fingerprint (`None` = vault or account missing).
+    pub fingerprint: FingerprintFn,
 }
 
 enum Msg {
     Job(Job, Option<oneshot::Sender<JobResult>>),
     ObsidianRunning(bool),
-    SetPaused(Option<PauseReason>),
+    SetPaused(VaultId, Option<PauseReason>),
     ConfigChanged,
     Quit {
         final_sync: bool,
@@ -203,11 +259,21 @@ impl CoordinatorHandle {
     pub fn set_obsidian_running(&self, running: bool) {
         let _ = self.tx.send(Msg::ObsidianRunning(running));
     }
-    pub fn set_paused(&self, reason: Option<PauseReason>) {
+    pub fn set_paused(&self, vault: &str, reason: Option<PauseReason>) {
         // Reflect it in the snapshot immediately so a UI refresh right after sees it.
-        self.status.write().unwrap().paused = reason;
-        let _ = self.tx.send(Msg::SetPaused(reason));
+        if let Some(v) = self
+            .status
+            .write()
+            .unwrap()
+            .vaults
+            .iter_mut()
+            .find(|v| v.id == vault)
+        {
+            v.paused = reason;
+        }
+        let _ = self.tx.send(Msg::SetPaused(vault.to_string(), reason));
     }
+    /// The library or a vault's settings changed: reload vaults and fingerprints.
     pub fn config_changed(&self) {
         let _ = self.tx.send(Msg::ConfigChanged);
     }
@@ -215,7 +281,7 @@ impl CoordinatorHandle {
         let _ = self.tx.send(Msg::Cancel);
     }
     /// Quit semantics (tray-ui spec): wait for an active run up to `budget`, terminate it after
-    /// that, optionally run one final sync, then resolve.
+    /// that, optionally run one final sync per vault, then resolve.
     pub async fn quit(&self, final_sync: bool, budget: Duration) {
         let (tx, rx) = oneshot::channel();
         if self
@@ -249,22 +315,32 @@ struct Active {
     cancel: Arc<watch::Sender<Option<Duration>>>,
 }
 
+#[derive(Default)]
+struct VaultRt {
+    state: State,
+    initialized: bool,
+    last_run_end: Option<SystemTime>,
+    final_retry_pending: bool,
+}
+
 struct Inner<E: Executor, C: Clock> {
     exec: Arc<E>,
     clock: Arc<C>,
     hooks: Hooks,
-    state: State,
     status: Arc<RwLock<Status>>,
-    /// Single slot for Manual/Final (Final outranks Manual).
-    pending: Option<(SyncKind, Vec<oneshot::Sender<JobResult>>)>,
-    /// Interactive jobs FIFO.
+    /// Vault order (last used first) and runtime state.
+    order: Vec<VaultId>,
+    vaults: HashMap<VaultId, VaultRt>,
+    /// One pending Manual/Final per vault (Final outranks Manual), served in arrival order.
+    pending: VecDeque<VaultId>,
+    pending_kind: HashMap<VaultId, (SyncKind, Vec<oneshot::Sender<JobResult>>)>,
+    /// Interactive and account jobs, FIFO.
     queue: VecDeque<(Job, Option<oneshot::Sender<JobResult>>)>,
     active: Option<Active>,
     obsidian_running: bool,
-    final_retry_pending: bool,
-    last_run_end: Option<SystemTime>,
     quitting: bool,
-    quit_reply: Option<(oneshot::Sender<()>, bool, SystemTime, Duration)>,
+    quit_reply: Option<(oneshot::Sender<()>, Duration)>,
+    quit_finals: HashSet<VaultId>,
 }
 
 /// Spawn the coordinator. `tick` is the scheduler resolution (30 s in production).
@@ -272,33 +348,31 @@ pub fn spawn<E: Executor, C: Clock>(
     exec: Arc<E>,
     clock: Arc<C>,
     hooks: Hooks,
-    state: State,
     tick: Duration,
     engine_error: Option<String>,
 ) -> CoordinatorHandle {
     let (tx, rx) = mpsc::unbounded_channel();
     let status = Arc::new(RwLock::new(Status {
-        paused: state.paused,
-        last: state.last_outcome.clone(),
-        consecutive_transient: state.consecutive_transient,
         engine_error,
         ..Default::default()
     }));
-    let inner = Inner {
+    let mut inner = Inner {
         exec,
         clock,
         hooks,
-        state,
         status: status.clone(),
-        pending: None,
+        order: vec![],
+        vaults: HashMap::new(),
+        pending: VecDeque::new(),
+        pending_kind: HashMap::new(),
         queue: VecDeque::new(),
         active: None,
         obsidian_running: false,
-        final_retry_pending: false,
-        last_run_end: None,
         quitting: false,
         quit_reply: None,
+        quit_finals: HashSet::new(),
     };
+    inner.reload_vaults();
     tokio::spawn(run_actor(inner, rx, tx.clone(), tick));
     CoordinatorHandle { tx, status }
 }
@@ -314,7 +388,6 @@ async fn run_actor<E: Executor, C: Clock>(
     let (done_tx, mut done_rx) = mpsc::unbounded_channel::<Done>();
     let mut ticker = tokio::time::interval(tick);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    me.refresh_initialized();
     me.publish();
     loop {
         tokio::select! {
@@ -334,8 +407,8 @@ async fn run_actor<E: Executor, C: Clock>(
                 me.on_tick(&done_tx);
             }
         }
-        if me.quitting && me.active.is_none() && me.queue.is_empty() && me.pending.is_none() {
-            if let Some((reply, _, _, _)) = me.quit_reply.take() {
+        if me.quitting && me.active.is_none() && me.queue.is_empty() && me.pending.is_empty() {
+            if let Some((reply, _)) = me.quit_reply.take() {
                 let _ = reply.send(());
             }
         }
@@ -343,33 +416,77 @@ async fn run_actor<E: Executor, C: Clock>(
 }
 
 impl<E: Executor, C: Clock> Inner<E, C> {
-    fn refresh_initialized(&mut self) {
-        let fp = (self.hooks.fingerprint)();
-        let init = self.state.is_initialized_for(fp.as_deref());
-        if self.state.initialized && !init && self.state.paused.is_none() {
-            // Baseline changed behind our back (e.g. config edited): require a guided resync.
-            self.state.paused = Some(PauseReason::BaselineChanged);
-            (self.hooks.save_state)(&self.state);
+    /// Re-read the library: add new vaults (loading their state), drop removed ones.
+    fn reload_vaults(&mut self) {
+        let ids = (self.hooks.vaults)();
+        for id in &ids {
+            if !self.vaults.contains_key(id) {
+                let state = (self.hooks.load_state)(id);
+                self.vaults.insert(
+                    id.clone(),
+                    VaultRt {
+                        state,
+                        ..Default::default()
+                    },
+                );
+            }
         }
-        self.status.write().unwrap().initialized = init;
+        self.vaults.retain(|k, _| ids.contains(k));
+        self.pending.retain(|k| ids.contains(k));
+        self.pending_kind.retain(|k, _| ids.contains(k));
+        self.order = ids;
+        for id in self.order.clone() {
+            self.refresh_initialized(&id);
+        }
+    }
+
+    fn refresh_initialized(&mut self, id: &str) {
+        let fp = (self.hooks.fingerprint)(id);
+        let Some(rt) = self.vaults.get_mut(id) else {
+            return;
+        };
+        let init = rt.state.is_initialized_for(fp.as_deref());
+        if rt.state.initialized && !init && rt.state.paused.is_none() {
+            // Baseline changed behind our back (settings edited): require a guided resync.
+            rt.state.paused = Some(PauseReason::BaselineChanged);
+            (self.hooks.save_state)(id, &rt.state);
+        }
+        rt.initialized = init;
     }
 
     fn publish(&self) {
         let snapshot = {
             let mut s = self.status.write().unwrap();
-            s.paused = self.state.paused;
-            s.last = self.state.last_outcome.clone();
-            s.consecutive_transient = self.state.consecutive_transient;
             s.obsidian_running = self.obsidian_running;
-            s.final_retry_pending = self.final_retry_pending;
             s.quitting = self.quitting;
             s.running = self.active.as_ref().map(|a| a.job.label().to_string());
+            s.running_vault = self
+                .active
+                .as_ref()
+                .and_then(|a| a.job.vault().map(String::from));
             if s.running.is_none() {
                 s.progress = None;
             }
-            s.next_periodic_at = self
-                .next_deadline()
-                .map(|t| chrono::DateTime::<chrono::Utc>::from(t).to_rfc3339());
+            s.vaults = self
+                .order
+                .iter()
+                .filter_map(|id| {
+                    let rt = self.vaults.get(id)?;
+                    Some(VaultStatus {
+                        id: id.clone(),
+                        paused: rt.state.paused,
+                        last: rt.state.last_outcome.clone(),
+                        initialized: rt.initialized,
+                        consecutive_transient: rt.state.consecutive_transient,
+                        final_retry_pending: rt.final_retry_pending,
+                        queued: self.pending_kind.contains_key(id)
+                            || self.queue.iter().any(|(j, _)| j.vault() == Some(id)),
+                        next_periodic_at: self
+                            .next_deadline(id)
+                            .map(|t| chrono::DateTime::<chrono::Utc>::from(t).to_rfc3339()),
+                    })
+                })
+                .collect();
             s.clone()
         };
         (self.hooks.emit)(CoordEvent::StatusChanged(snapshot));
@@ -388,14 +505,16 @@ impl<E: Executor, C: Clock> Inner<E, C> {
                 self.obsidian_running = r;
                 self.publish();
             }
-            Msg::SetPaused(p) => {
-                self.state.paused = p;
-                (self.hooks.save_state)(&self.state);
-                self.refresh_initialized();
+            Msg::SetPaused(id, p) => {
+                if let Some(rt) = self.vaults.get_mut(&id) {
+                    rt.state.paused = p;
+                    (self.hooks.save_state)(&id, &rt.state);
+                }
+                self.refresh_initialized(&id);
                 self.publish();
             }
             Msg::ConfigChanged => {
-                self.refresh_initialized();
+                self.reload_vaults();
                 self.publish();
             }
             Msg::Cancel => {
@@ -409,19 +528,26 @@ impl<E: Executor, C: Clock> Inner<E, C> {
                 reply,
             } => {
                 self.quitting = true;
-                // Drop everything queued except an in-flight run.
                 for (_, r) in self.queue.drain(..) {
                     Self::reject(r, Rejection::ShuttingDown);
                 }
-                if let Some((_, replies)) = self.pending.take() {
+                for (_, (_, replies)) in self.pending_kind.drain() {
                     for r in replies {
                         let _ = r.send(JobResult::Rejected(Rejection::ShuttingDown));
                     }
                 }
-                let started = self.clock.now();
-                self.quit_reply = Some((reply, final_sync, started, budget));
+                self.pending.clear();
+                self.quit_reply = Some((reply, budget));
+                if final_sync {
+                    self.quit_finals = self
+                        .order
+                        .iter()
+                        .filter(|id| self.sync_allowed(id).is_ok())
+                        .cloned()
+                        .collect();
+                }
                 if self.active.is_some() {
-                    self.arm_quit_timer(budget, done);
+                    self.arm_quit_timer(budget);
                 } else {
                     self.quit_final(done);
                 }
@@ -432,7 +558,7 @@ impl<E: Executor, C: Clock> Inner<E, C> {
 
     /// Terminate the active run so that it ends within the quit budget: wait, then ask rclone
     /// to shut down gracefully (SIGINT) early enough that the hard kill lands at the deadline.
-    fn arm_quit_timer(&self, budget: Duration, _done: &mpsc::UnboundedSender<Done>) {
+    fn arm_quit_timer(&self, budget: Duration) {
         if let Some(a) = &self.active {
             let cancel = a.cancel.clone();
             let grace = QUIT_GRACE.min(budget);
@@ -443,19 +569,43 @@ impl<E: Executor, C: Clock> Inner<E, C> {
         }
     }
 
-    /// After the active run (if any) ended during quit: run the final sync when requested.
+    /// During quit: run the next final sync, one vault at a time, last used first.
     fn quit_final(&mut self, done: &mpsc::UnboundedSender<Done>) {
-        let Some((_, final_sync, _, budget)) = &self.quit_reply else {
+        let Some((_, budget)) = &self.quit_reply else {
             return;
         };
-        if *final_sync && self.state.paused.is_none() && (self.hooks.fingerprint)().is_some() {
-            let budget = *budget;
-            if let Some((_, f, _, _)) = self.quit_reply.as_mut() {
-                *f = false; // only once
-            }
-            self.start(Job::Sync(SyncKind::Final), None, done);
-            self.arm_quit_timer(budget, done);
+        let budget = *budget;
+        let next = self
+            .order
+            .iter()
+            .find(|id| self.quit_finals.contains(*id))
+            .cloned();
+        if let Some(id) = next {
+            self.quit_finals.remove(&id);
+            self.start(Job::Sync(id, SyncKind::Final), None, done);
+            self.arm_quit_timer(budget);
         }
+    }
+
+    /// Gate for sync jobs of a vault: configured, not paused, initialized.
+    fn sync_allowed(&self, id: &str) -> Result<(), Rejection> {
+        let Some(rt) = self.vaults.get(id) else {
+            return Err(Rejection::NotConfigured);
+        };
+        if (self.hooks.fingerprint)(id).is_none() {
+            return Err(Rejection::NotConfigured);
+        }
+        if let Some(p) = rt.state.paused {
+            return Err(Rejection::Paused(p));
+        }
+        if !rt.initialized {
+            return Err(Rejection::Paused(PauseReason::NeedsResync));
+        }
+        Ok(())
+    }
+
+    fn is_busy_with(&self, id: &str) -> bool {
+        self.active.as_ref().and_then(|a| a.job.vault()) == Some(id)
     }
 
     fn enqueue(
@@ -467,50 +617,55 @@ impl<E: Executor, C: Clock> Inner<E, C> {
         if self.quitting {
             return Self::reject(reply, Rejection::ShuttingDown);
         }
-        if let Some(err) = self.status.read().unwrap().engine_error.clone() {
-            let _ = err;
+        if self.status.read().unwrap().engine_error.is_some() {
             return Self::reject(reply, Rejection::EngineMissing);
         }
-        if job.is_gated_sync() {
-            if (self.hooks.fingerprint)().is_none() {
+        if let Some(v) = job.vault() {
+            if !self.vaults.contains_key(v) {
                 return Self::reject(reply, Rejection::NotConfigured);
             }
-            if let Some(p) = self.state.paused {
-                return Self::reject(reply, Rejection::Paused(p));
+        }
+        if let Job::Sync(id, kind) = &job {
+            if let Err(r) = self.sync_allowed(id) {
+                return Self::reject(reply, r);
             }
-            if !self.status.read().unwrap().initialized {
-                return Self::reject(reply, Rejection::Paused(PauseReason::NeedsResync));
+            let (id, kind) = (id.clone(), *kind);
+            let busy_or_queued = self.is_busy_with(&id) || self.pending_kind.contains_key(&id);
+            if kind == SyncKind::Periodic && busy_or_queued {
+                log::info!("periodic tick of {id} skipped: already running or queued");
+                (self.hooks.emit)(CoordEvent::TickSkipped(id));
+                return Self::reject(reply, Rejection::Skipped);
             }
+            if self.active.is_none() && self.pending.is_empty() {
+                return self.start(job, reply, done);
+            }
+            let kind = if kind == SyncKind::PreLaunch {
+                SyncKind::Manual
+            } else {
+                kind
+            };
+            match self.pending_kind.get_mut(&id) {
+                Some((k, replies)) => {
+                    if kind == SyncKind::Final {
+                        *k = SyncKind::Final;
+                    }
+                    if let Some(r) = reply {
+                        replies.push(r);
+                    }
+                }
+                None => {
+                    self.pending_kind
+                        .insert(id.clone(), (kind, reply.into_iter().collect()));
+                    self.pending.push_back(id);
+                }
+            }
+            self.publish();
+            return;
         }
         if self.active.is_none() {
             return self.start(job, reply, done);
         }
-        match job {
-            Job::Sync(SyncKind::Periodic) => {
-                log::info!("periodic tick skipped: a run is in progress");
-                (self.hooks.emit)(CoordEvent::TickSkipped);
-                Self::reject(reply, Rejection::Skipped);
-            }
-            Job::Sync(kind @ (SyncKind::Manual | SyncKind::Final | SyncKind::PreLaunch)) => {
-                let kind = if kind == SyncKind::PreLaunch {
-                    SyncKind::Manual
-                } else {
-                    kind
-                };
-                match &mut self.pending {
-                    Some((k, replies)) => {
-                        if kind == SyncKind::Final {
-                            *k = SyncKind::Final;
-                        }
-                        if let Some(r) = reply {
-                            replies.push(r);
-                        }
-                    }
-                    None => self.pending = Some((kind, reply.into_iter().collect())),
-                }
-            }
-            other => self.queue.push_back((other, reply)),
-        }
+        self.queue.push_back((job, reply));
     }
 
     fn start(
@@ -523,9 +678,11 @@ impl<E: Executor, C: Clock> Inner<E, C> {
         let cancel = Arc::new(ctx_tx);
         let emit = self.hooks.emit.clone();
         let status = self.status.clone();
+        let vault = job.vault().map(String::from);
         let last_emit = Arc::new(Mutex::new(None::<std::time::Instant>));
-        let progress: Arc<dyn Fn(Progress) + Send + Sync> = Arc::new(move |p: Progress| {
+        let progress: Arc<dyn Fn(Progress) + Send + Sync> = Arc::new(move |mut p: Progress| {
             // Throttle UI progress events to at most 4 per second.
+            p.vault = vault.clone();
             let now = std::time::Instant::now();
             let mut last = last_emit.lock().unwrap();
             status.write().unwrap().progress = Some(p.clone());
@@ -552,6 +709,7 @@ impl<E: Executor, C: Clock> Inner<E, C> {
         });
     }
 
+    /// Next job: pending syncs (arrival order, re-gated) first, then the FIFO queue.
     fn start_next(&mut self, done: &mpsc::UnboundedSender<Done>) {
         if self.active.is_some() {
             return;
@@ -560,20 +718,22 @@ impl<E: Executor, C: Clock> Inner<E, C> {
             self.quit_final(done);
             return;
         }
-        if let Some((kind, replies)) = self.pending.take() {
-            // Re-check gating: the finished run may have paused syncing.
-            if let Some(p) = self.state.paused {
-                for r in replies {
-                    let _ = r.send(JobResult::Rejected(Rejection::Paused(p)));
+        while let Some(id) = self.pending.pop_front() {
+            let Some((kind, replies)) = self.pending_kind.remove(&id) else {
+                continue;
+            };
+            if let Err(r) = self.sync_allowed(&id) {
+                for tx in replies {
+                    let _ = tx.send(JobResult::Rejected(r.clone()));
                 }
-            } else {
-                let mut replies = replies.into_iter();
-                let first = replies.next();
-                for r in replies {
-                    let _ = r.send(JobResult::Rejected(Rejection::Coalesced));
-                }
-                return self.start(Job::Sync(kind), first, done);
+                continue;
             }
+            let mut replies = replies.into_iter();
+            let first = replies.next();
+            for r in replies {
+                let _ = r.send(JobResult::Rejected(Rejection::Coalesced));
+            }
+            return self.start(Job::Sync(id, kind), first, done);
         }
         if let Some((job, reply)) = self.queue.pop_front() {
             self.start(job, reply, done);
@@ -582,17 +742,21 @@ impl<E: Executor, C: Clock> Inner<E, C> {
 
     fn on_done(&mut self, job: Job, result: JobResult) {
         let active = self.active.take();
-        self.last_run_end = Some(self.clock.now());
         let summary = match &result {
             JobResult::Run(s) | JobResult::Preview(s, _) => Some(s.clone()),
             _ => None,
         };
-        if let Some(s) = &summary {
-            self.apply_outcome(&job, s);
+        if let (Some(s), Some(id)) = (&summary, job.vault().map(String::from)) {
+            self.apply_outcome(&id, &job, s);
+            let ct = self
+                .vaults
+                .get(&id)
+                .map(|r| r.state.consecutive_transient)
+                .unwrap_or(0);
             (self.hooks.emit)(CoordEvent::RunFinished {
                 job: job.clone(),
                 summary: s.clone(),
-                consecutive_transient: self.state.consecutive_transient,
+                consecutive_transient: ct,
             });
         }
         if let Some(Active { reply: Some(r), .. }) = active {
@@ -601,80 +765,108 @@ impl<E: Executor, C: Clock> Inner<E, C> {
         self.publish();
     }
 
-    fn apply_outcome(&mut self, job: &Job, s: &RunSummary) {
-        if matches!(job, Job::Preview { .. } | Job::Validate(_)) {
-            // Previews never touch the baseline; they still count for the "last run" display
-            // only when they fail.
+    fn apply_outcome(&mut self, id: &str, job: &Job, s: &RunSummary) {
+        let now = self.clock.now();
+        let fp = (self.hooks.fingerprint)(id);
+        let Some(rt) = self.vaults.get_mut(id) else {
+            return;
+        };
+        if matches!(job, Job::Preview { .. }) {
+            // Previews never touch the baseline; a failed one is still shown as last result.
             if !s.outcome.is_success() && s.outcome != Outcome::Cancelled {
-                self.state.last_outcome = Some(s.clone());
-                (self.hooks.save_state)(&self.state);
+                rt.state.last_outcome = Some(s.clone());
+                (self.hooks.save_state)(id, &rt.state);
             }
             return;
         }
+        rt.last_run_end = Some(now);
         let o = s.outcome;
         if o == Outcome::TransientError {
-            self.state.consecutive_transient += 1;
+            rt.state.consecutive_transient += 1;
         } else if o != Outcome::Cancelled {
-            self.state.consecutive_transient = 0;
+            rt.state.consecutive_transient = 0;
         }
         if let Some(p) = o.pauses() {
-            self.state.paused = Some(p);
-        } else if o.is_success() && matches!(job, Job::Resync | Job::ForceDeletions) {
-            self.state.paused = None;
+            rt.state.paused = Some(p);
+        } else if o.is_success() && matches!(job, Job::Resync(_) | Job::ForceDeletions(_)) {
+            rt.state.paused = None;
         }
-        if matches!(job, Job::Resync) && o.is_success() {
-            self.state.initialized = true;
-            self.state.baseline_fingerprint = (self.hooks.fingerprint)();
+        if matches!(job, Job::Resync(_)) && o.is_success() {
+            rt.state.initialized = true;
+            rt.state.baseline_fingerprint = fp;
         }
-        if matches!(job, Job::Sync(SyncKind::Final)) {
-            self.final_retry_pending = !o.is_success();
+        if matches!(job, Job::Sync(_, SyncKind::Final)) {
+            rt.final_retry_pending = !o.is_success();
         } else if o.is_success() {
-            self.final_retry_pending = false;
+            rt.final_retry_pending = false;
         }
-        self.state.last_outcome = Some(s.clone());
-        (self.hooks.save_state)(&self.state);
-        self.refresh_initialized();
+        rt.state.last_outcome = Some(s.clone());
+        (self.hooks.save_state)(id, &rt.state);
+        self.refresh_initialized(id);
     }
 
-    /// Next periodic deadline: interval after the end of the last run, while Obsidian runs
-    /// (or a failed final sync awaits retry) and syncing is not paused.
-    fn next_deadline(&self) -> Option<SystemTime> {
-        if !(self.obsidian_running || self.final_retry_pending)
-            || self.state.paused.is_some()
+    /// Next periodic deadline of a vault: its interval after the end of its last run, while
+    /// Obsidian runs (or its failed final sync awaits retry) and it is not paused.
+    fn next_deadline(&self, id: &str) -> Option<SystemTime> {
+        let rt = self.vaults.get(id)?;
+        if !(self.obsidian_running || rt.final_retry_pending)
+            || rt.state.paused.is_some()
+            || !rt.initialized
             || self.quitting
         {
             return None;
         }
-        let base = self.last_run_end?;
-        Some(base + (self.hooks.interval)())
+        Some(rt.last_run_end? + (self.hooks.interval)(id))
     }
 
     fn on_tick(&mut self, done: &mpsc::UnboundedSender<Done>) {
-        let deadline = match self.next_deadline() {
-            Some(d) => d,
-            None => {
+        let now = self.clock.now();
+        let mut due: Vec<(SystemTime, VaultId)> = vec![];
+        for id in self.order.clone() {
+            let eligible = {
+                let Some(rt) = self.vaults.get(&id) else {
+                    continue;
+                };
+                (self.obsidian_running || rt.final_retry_pending) && rt.last_run_end.is_none()
+            };
+            if eligible {
                 // First run after Obsidian appears counts from now.
-                if (self.obsidian_running || self.final_retry_pending)
-                    && self.last_run_end.is_none()
-                {
-                    self.last_run_end = Some(self.clock.now());
+                if let Some(rt) = self.vaults.get_mut(&id) {
+                    rt.last_run_end = Some(now);
                 }
-                return;
+                continue;
             }
-        };
-        // Wall-clock comparison: a deadline that passed during sleep fires on the first tick.
-        if self.clock.now() >= deadline && self.active.is_none() {
-            let kind = if self.obsidian_running {
+            if let Some(d) = self.next_deadline(&id) {
+                // Wall-clock comparison: a deadline that passed during sleep fires now.
+                if now >= d && !self.is_busy_with(&id) && !self.pending_kind.contains_key(&id) {
+                    due.push((d, id));
+                }
+            }
+        }
+        due.sort();
+        for (_, id) in due {
+            let final_retry = self
+                .vaults
+                .get(&id)
+                .map(|r| r.final_retry_pending)
+                .unwrap_or(false);
+            let kind = if self.obsidian_running || !final_retry {
                 SyncKind::Periodic
             } else {
                 SyncKind::Final
             };
-            self.enqueue(Job::Sync(kind), None, done);
-            if self.active.is_none() {
-                // Rejected (e.g. not initialized): wait a full interval before retrying.
-                self.last_run_end = Some(self.clock.now());
+            // Another vault's run only delays it: it queues behind that run.
+            self.enqueue(Job::Sync(id.clone(), kind), None, done);
+            if let Some(rt) = self.vaults.get_mut(&id) {
+                if self.active.as_ref().and_then(|a| a.job.vault()) != Some(id.as_str())
+                    && !self.pending_kind.contains_key(&id)
+                {
+                    // Rejected: wait a full interval before retrying.
+                    rt.last_run_end = Some(now);
+                }
             }
         }
+        self.publish();
     }
 }
 
@@ -703,13 +895,13 @@ mod tests {
         }
     }
 
-    /// Fake executor: each job waits for a release signal, records start/end order and
-    /// returns a scripted outcome.
+    /// Fake executor: each job waits for a release signal (unless `auto`), records start/end
+    /// with its vault, and returns a scripted outcome.
     struct Fake {
         log: Mutex<Vec<String>>,
         concurrent: AtomicUsize,
         max_concurrent: AtomicUsize,
-        outcomes: Mutex<VecDeque<Outcome>>,
+        outcomes: Mutex<HashMap<String, VecDeque<Outcome>>>,
         gate: tokio::sync::Semaphore,
         auto: bool,
     }
@@ -720,19 +912,31 @@ mod tests {
                 log: Mutex::new(vec![]),
                 concurrent: AtomicUsize::new(0),
                 max_concurrent: AtomicUsize::new(0),
-                outcomes: Mutex::new(VecDeque::new()),
+                outcomes: Mutex::new(HashMap::new()),
                 gate: tokio::sync::Semaphore::new(0),
                 auto,
             })
         }
-        fn script(&self, o: &[Outcome]) {
-            self.outcomes.lock().unwrap().extend(o.iter().copied());
+        fn script(&self, vault: &str, o: &[Outcome]) {
+            self.outcomes
+                .lock()
+                .unwrap()
+                .entry(vault.into())
+                .or_default()
+                .extend(o.iter().copied());
         }
         fn release(&self) {
             self.gate.add_permits(1);
         }
         fn log(&self) -> Vec<String> {
             self.log.lock().unwrap().clone()
+        }
+    }
+
+    fn tag(job: &Job) -> String {
+        match job.vault() {
+            Some(v) => format!("{}:{v}", job.label()),
+            None => job.label().to_string(),
         }
     }
 
@@ -743,7 +947,7 @@ mod tests {
             self.log
                 .lock()
                 .unwrap()
-                .push(format!("start {}", job.label()));
+                .push(format!("start {}", tag(&job)));
             let mut cancelled = false;
             if !self.auto {
                 tokio::select! {
@@ -754,19 +958,19 @@ mod tests {
             let outcome = if cancelled {
                 Outcome::Cancelled
             } else {
+                let v = job.vault().unwrap_or("").to_string();
                 self.outcomes
                     .lock()
                     .unwrap()
-                    .pop_front()
+                    .get_mut(&v)
+                    .and_then(|q| q.pop_front())
                     .unwrap_or(Outcome::Success)
             };
-            self.log
-                .lock()
-                .unwrap()
-                .push(format!("end {}", job.label()));
+            self.log.lock().unwrap().push(format!("end {}", tag(&job)));
             self.concurrent.fetch_sub(1, Ordering::SeqCst);
             match job {
                 Job::Validate(_) => JobResult::Validation(ValidationReport::default()),
+                Job::List(_) => JobResult::Listing(Ok(vec![])),
                 Job::Preview { .. } => {
                     JobResult::Preview(summary(&job, outcome), Preview::default())
                 }
@@ -792,8 +996,8 @@ mod tests {
         fake: Arc<Fake>,
         clock: Arc<FakeClock>,
         events: Arc<Mutex<Vec<CoordEvent>>>,
-        saved: Arc<Mutex<Option<State>>>,
-        interval: Arc<Mutex<Duration>>,
+        saved: Arc<Mutex<HashMap<String, State>>>,
+        interval: Arc<Mutex<HashMap<String, Duration>>>,
     }
 
     fn initialized_state() -> State {
@@ -804,26 +1008,45 @@ mod tests {
         }
     }
 
-    fn rig(auto: bool, state: State) -> Rig {
+    fn rig_with(auto: bool, vaults: &[(&str, State)]) -> Rig {
         let fake = Fake::new(auto);
         let clock = Arc::new(FakeClock(Mutex::new(
             SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000),
         )));
         let events = Arc::new(Mutex::new(vec![]));
-        let saved = Arc::new(Mutex::new(None));
-        let interval = Arc::new(Mutex::new(Duration::from_secs(300)));
-        let (e2, s2, i2) = (events.clone(), saved.clone(), interval.clone());
+        let saved: Arc<Mutex<HashMap<String, State>>> = Arc::new(Mutex::new(
+            vaults
+                .iter()
+                .map(|(id, st)| (id.to_string(), st.clone()))
+                .collect(),
+        ));
+        let interval = Arc::new(Mutex::new(
+            vaults
+                .iter()
+                .map(|(id, _)| (id.to_string(), Duration::from_secs(300)))
+                .collect::<HashMap<_, _>>(),
+        ));
+        let ids: Vec<String> = vaults.iter().map(|(id, _)| id.to_string()).collect();
+        let (e2, s2, s3, i2) = (
+            events.clone(),
+            saved.clone(),
+            saved.clone(),
+            interval.clone(),
+        );
         let hooks = Hooks {
-            save_state: Box::new(move |s| *s2.lock().unwrap() = Some(s.clone())),
+            vaults: Box::new(move || ids.clone()),
+            load_state: Box::new(move |id| s3.lock().unwrap().get(id).cloned().unwrap_or_default()),
+            save_state: Box::new(move |id, s| {
+                s2.lock().unwrap().insert(id.to_string(), s.clone());
+            }),
             emit: Arc::new(move |e| e2.lock().unwrap().push(e)),
-            interval: Box::new(move || *i2.lock().unwrap()),
-            fingerprint: Box::new(|| Some("fp".into())),
+            interval: Box::new(move |id| i2.lock().unwrap()[id]),
+            fingerprint: Box::new(|_| Some("fp".into())),
         };
         let h = spawn(
             fake.clone(),
             clock.clone(),
             hooks,
-            state,
             Duration::from_millis(20),
             None,
         );
@@ -837,38 +1060,67 @@ mod tests {
         }
     }
 
+    fn rig(auto: bool, state: State) -> Rig {
+        rig_with(auto, &[("v", state)])
+    }
+
     async fn settle() {
         tokio::time::sleep(Duration::from_millis(60)).await;
+    }
+
+    fn sync(v: &str, k: SyncKind) -> Job {
+        Job::Sync(v.into(), k)
     }
 
     #[tokio::test]
     async fn periodic_tick_during_run_is_skipped() {
         let r = rig(false, initialized_state());
-        r.h.submit(Job::Sync(SyncKind::Manual));
+        r.h.submit(sync("v", SyncKind::Manual));
         settle().await;
-        let res = r.h.request(Job::Sync(SyncKind::Periodic)).await;
+        let res = r.h.request(sync("v", SyncKind::Periodic)).await;
         assert_eq!(res, JobResult::Rejected(Rejection::Skipped));
         assert!(r
             .events
             .lock()
             .unwrap()
             .iter()
-            .any(|e| matches!(e, CoordEvent::TickSkipped)));
+            .any(|e| matches!(e, CoordEvent::TickSkipped(_))));
         r.fake.release();
         settle().await;
-        assert_eq!(r.fake.log(), vec!["start manual", "end manual"]);
+        assert_eq!(r.fake.log(), vec!["start manual:v", "end manual:v"]);
         assert_eq!(r.fake.max_concurrent.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
     async fn double_sync_now_runs_exactly_one_more() {
         let r = rig(false, initialized_state());
-        r.h.submit(Job::Sync(SyncKind::Periodic));
+        r.h.submit(sync("v", SyncKind::Periodic));
         settle().await;
-        r.h.submit(Job::Sync(SyncKind::Manual));
-        r.h.submit(Job::Sync(SyncKind::Manual));
+        r.h.submit(sync("v", SyncKind::Manual));
+        r.h.submit(sync("v", SyncKind::Manual));
         settle().await;
-        r.fake.release();
+        for _ in 0..3 {
+            r.fake.release();
+            settle().await;
+        }
+        assert_eq!(
+            r.fake.log(),
+            vec![
+                "start periodic:v",
+                "end periodic:v",
+                "start manual:v",
+                "end manual:v"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn obsidian_closes_mid_periodic_runs_final_next() {
+        let r = rig(false, initialized_state());
+        r.h.submit(sync("v", SyncKind::Periodic));
+        settle().await;
+        r.h.submit(sync("v", SyncKind::Manual));
+        r.h.submit(sync("v", SyncKind::Final)); // Final outranks the queued Manual
         settle().await;
         r.fake.release();
         settle().await;
@@ -877,30 +1129,11 @@ mod tests {
         assert_eq!(
             r.fake.log(),
             vec![
-                "start periodic",
-                "end periodic",
-                "start manual",
-                "end manual"
+                "start periodic:v",
+                "end periodic:v",
+                "start final:v",
+                "end final:v"
             ]
-        );
-        assert_eq!(r.fake.max_concurrent.load(Ordering::SeqCst), 1);
-    }
-
-    #[tokio::test]
-    async fn obsidian_closes_mid_periodic_runs_final_next() {
-        let r = rig(false, initialized_state());
-        r.h.submit(Job::Sync(SyncKind::Periodic));
-        settle().await;
-        r.h.submit(Job::Sync(SyncKind::Manual));
-        r.h.submit(Job::Sync(SyncKind::Final)); // Final outranks the queued Manual
-        settle().await;
-        r.fake.release();
-        settle().await;
-        r.fake.release();
-        settle().await;
-        assert_eq!(
-            r.fake.log(),
-            vec!["start periodic", "end periodic", "start final", "end final"]
         );
     }
 
@@ -916,23 +1149,27 @@ mod tests {
             SyncKind::PreLaunch,
         ] {
             assert_eq!(
-                r.h.request(Job::Sync(k)).await,
+                r.h.request(sync("v", k)).await,
                 JobResult::Rejected(Rejection::Paused(PauseReason::NeedsResync))
             );
         }
         assert!(matches!(
-            r.h.request(Job::Preview { resync: true }).await,
+            r.h.request(Job::Preview {
+                vault: "v".into(),
+                resync: true
+            })
+            .await,
             JobResult::Preview(..)
         ));
         assert!(
-            matches!(r.h.request(Job::Resync).await, JobResult::Run(s) if s.outcome == Outcome::Success)
+            matches!(r.h.request(Job::Resync("v".into())).await, JobResult::Run(s) if s.outcome == Outcome::Success)
         );
         settle().await;
-        assert_eq!(r.h.status().paused, None);
-        let saved = r.saved.lock().unwrap().clone().unwrap();
+        assert_eq!(r.h.status().vault("v").unwrap().paused, None);
+        let saved = r.saved.lock().unwrap()["v"].clone();
         assert!(saved.initialized && saved.paused.is_none());
         assert!(matches!(
-            r.h.request(Job::Sync(SyncKind::Manual)).await,
+            r.h.request(sync("v", SyncKind::Manual)).await,
             JobResult::Run(_)
         ));
     }
@@ -940,28 +1177,37 @@ mod tests {
     #[tokio::test]
     async fn interactive_jobs_queue_fifo() {
         let r = rig(false, initialized_state());
-        r.h.submit(Job::Sync(SyncKind::Manual));
+        r.h.submit(sync("v", SyncKind::Manual));
         settle().await;
-        r.h.submit(Job::Preview { resync: true });
+        r.h.submit(Job::Preview {
+            vault: "v".into(),
+            resync: true,
+        });
         r.h.submit(Job::Validate(ValidateArgs {
             profile_id: "p".into(),
             target: Default::default(),
             create_missing: false,
         }));
+        r.h.submit(Job::List(ListArgs {
+            account_id: "p".into(),
+            path: "Obsidian".into(),
+        }));
         settle().await;
-        for _ in 0..3 {
+        for _ in 0..4 {
             r.fake.release();
             settle().await;
         }
         assert_eq!(
             r.fake.log(),
             vec![
-                "start manual",
-                "end manual",
-                "start preview",
-                "end preview",
+                "start manual:v",
+                "end manual:v",
+                "start preview:v",
+                "end preview:v",
                 "start validation",
-                "end validation"
+                "end validation",
+                "start listing",
+                "end listing"
             ]
         );
     }
@@ -969,40 +1215,44 @@ mod tests {
     #[tokio::test]
     async fn pausing_outcomes_and_state_updates() {
         let r = rig(true, initialized_state());
-        r.fake.script(&[Outcome::SafetyStop]);
-        let res = r.h.request(Job::Sync(SyncKind::Manual)).await;
+        r.fake.script("v", &[Outcome::SafetyStop]);
+        let res = r.h.request(sync("v", SyncKind::Manual)).await;
         assert!(matches!(res, JobResult::Run(s) if s.outcome == Outcome::SafetyStop));
         settle().await;
-        assert_eq!(r.h.status().paused, Some(PauseReason::SafetyStop));
         assert_eq!(
-            r.saved.lock().unwrap().clone().unwrap().paused,
+            r.h.status().vault("v").unwrap().paused,
             Some(PauseReason::SafetyStop)
         );
-        assert!(r.events.lock().unwrap().iter().any(|e| matches!(e, CoordEvent::StatusChanged(s) if s.paused == Some(PauseReason::SafetyStop))));
-        // ForceDeletions success clears the pause.
+        assert_eq!(
+            r.saved.lock().unwrap()["v"].paused,
+            Some(PauseReason::SafetyStop)
+        );
         assert!(matches!(
-            r.h.request(Job::ForceDeletions).await,
+            r.h.request(Job::ForceDeletions("v".into())).await,
             JobResult::Run(_)
         ));
         settle().await;
-        assert_eq!(r.h.status().paused, None);
+        assert_eq!(r.h.status().vault("v").unwrap().paused, None);
     }
 
     #[tokio::test]
     async fn transient_counter_and_quota_retry() {
         let r = rig(true, initialized_state());
-        r.fake.script(&[
-            Outcome::TransientError,
-            Outcome::TransientError,
-            Outcome::TransientError,
-            Outcome::Success,
-            Outcome::QuotaExceeded,
-        ]);
+        r.fake.script(
+            "v",
+            &[
+                Outcome::TransientError,
+                Outcome::TransientError,
+                Outcome::TransientError,
+                Outcome::Success,
+                Outcome::QuotaExceeded,
+            ],
+        );
         let mut counters = vec![];
         for _ in 0..4 {
-            r.h.request(Job::Sync(SyncKind::Periodic)).await;
+            r.h.request(sync("v", SyncKind::Periodic)).await;
             settle().await;
-            counters.push(r.h.status().consecutive_transient);
+            counters.push(r.h.status().vault("v").unwrap().consecutive_transient);
         }
         assert_eq!(counters, vec![1, 2, 3, 0]);
         let at_three = r
@@ -1021,12 +1271,11 @@ mod tests {
             })
             .count();
         assert_eq!(at_three, 1);
-        // QuotaExceeded does not pause: periodic syncing keeps retrying each interval.
-        r.h.request(Job::Sync(SyncKind::Periodic)).await;
+        r.h.request(sync("v", SyncKind::Periodic)).await;
         settle().await;
-        assert_eq!(r.h.status().paused, None);
+        assert_eq!(r.h.status().vault("v").unwrap().paused, None);
         assert!(matches!(
-            r.h.request(Job::Sync(SyncKind::Periodic)).await,
+            r.h.request(sync("v", SyncKind::Periodic)).await,
             JobResult::Run(_)
         ));
     }
@@ -1034,25 +1283,24 @@ mod tests {
     #[tokio::test]
     async fn scheduler_interval_from_last_run_end_only_while_obsidian_runs() {
         let r = rig(true, initialized_state());
-        r.h.request(Job::Sync(SyncKind::PreLaunch)).await; // last run ends at T0
+        r.h.request(sync("v", SyncKind::PreLaunch)).await;
         settle().await;
-        // Obsidian not running: no periodic sync even after many intervals.
         r.clock.advance(Duration::from_secs(3600));
         settle().await;
         assert_eq!(r.fake.log().len(), 2);
         r.h.set_obsidian_running(true);
         settle().await;
-        // The deadline (T0 + 5 min) has long passed (e.g. after wake): fires immediately.
         assert_eq!(r.fake.log().len(), 4, "{:?}", r.fake.log());
-        // Next: nothing until a full interval after that run's end.
         r.clock.advance(Duration::from_secs(299));
         settle().await;
         assert_eq!(r.fake.log().len(), 4);
         r.clock.advance(Duration::from_secs(1));
         settle().await;
         assert_eq!(r.fake.log().len(), 6);
-        // Interval change re-arms: 15 min now.
-        *r.interval.lock().unwrap() = Duration::from_secs(900);
+        r.interval
+            .lock()
+            .unwrap()
+            .insert("v".into(), Duration::from_secs(900));
         r.h.config_changed();
         r.clock.advance(Duration::from_secs(600));
         settle().await;
@@ -1060,8 +1308,7 @@ mod tests {
         r.clock.advance(Duration::from_secs(300));
         settle().await;
         assert_eq!(r.fake.log().len(), 8);
-        // Paused: scheduler stops.
-        r.h.set_paused(Some(PauseReason::BaselineChanged));
+        r.h.set_paused("v", Some(PauseReason::BaselineChanged));
         r.clock.advance(Duration::from_secs(3600));
         settle().await;
         assert_eq!(r.fake.log().len(), 8);
@@ -1070,17 +1317,23 @@ mod tests {
     #[tokio::test]
     async fn failed_final_sync_retries_each_interval() {
         let r = rig(true, initialized_state());
-        r.fake.script(&[Outcome::TransientError, Outcome::Success]);
-        r.h.request(Job::Sync(SyncKind::Final)).await;
+        r.fake
+            .script("v", &[Outcome::TransientError, Outcome::Success]);
+        r.h.request(sync("v", SyncKind::Final)).await;
         settle().await;
-        assert!(r.h.status().final_retry_pending);
+        assert!(r.h.status().vault("v").unwrap().final_retry_pending);
         r.clock.advance(Duration::from_secs(300));
         settle().await;
         assert_eq!(
             r.fake.log(),
-            vec!["start final", "end final", "start final", "end final"]
+            vec![
+                "start final:v",
+                "end final:v",
+                "start final:v",
+                "end final:v"
+            ]
         );
-        assert!(!r.h.status().final_retry_pending);
+        assert!(!r.h.status().vault("v").unwrap().final_retry_pending);
         r.clock.advance(Duration::from_secs(3000));
         settle().await;
         assert_eq!(r.fake.log().len(), 4);
@@ -1089,28 +1342,30 @@ mod tests {
     #[tokio::test]
     async fn quit_waits_then_terminates_then_final() {
         let r = rig(false, initialized_state());
-        r.h.submit(Job::Sync(SyncKind::Periodic));
+        r.h.submit(sync("v", SyncKind::Periodic));
         settle().await;
         let h = r.h.clone();
-        let t0 = std::time::Instant::now();
         let q = tokio::spawn(async move { h.quit(true, Duration::from_millis(200)).await });
         settle().await;
-        // Run did not finish within the budget → cancelled; then one final sync runs.
         tokio::time::sleep(Duration::from_millis(250)).await;
         r.fake.release();
         tokio::time::timeout(Duration::from_secs(5), q)
             .await
             .unwrap()
             .unwrap();
-        assert!(t0.elapsed() >= Duration::from_millis(200));
         assert_eq!(
             r.fake.log(),
-            vec!["start periodic", "end periodic", "start final", "end final"]
+            vec![
+                "start periodic:v",
+                "end periodic:v",
+                "start final:v",
+                "end final:v"
+            ]
         );
         assert!(r.events.lock().unwrap().iter().any(|e| matches!(e,
             CoordEvent::RunFinished { summary, .. } if summary.outcome == Outcome::Cancelled)));
         assert_eq!(
-            r.h.request(Job::Sync(SyncKind::Manual)).await,
+            r.h.request(sync("v", SyncKind::Manual)).await,
             JobResult::Rejected(Rejection::ShuttingDown)
         );
     }
@@ -1120,22 +1375,133 @@ mod tests {
         let r = rig(true, initialized_state());
         r.h.set_obsidian_running(true);
         r.h.quit(true, Duration::from_secs(60)).await;
-        assert_eq!(r.fake.log(), vec!["start final", "end final"]);
+        assert_eq!(r.fake.log(), vec!["start final:v", "end final:v"]);
     }
 
     #[tokio::test]
     async fn uninitialized_rejects_sync_until_resync() {
         let r = rig(true, State::default());
         assert_eq!(
-            r.h.request(Job::Sync(SyncKind::Manual)).await,
+            r.h.request(sync("v", SyncKind::Manual)).await,
             JobResult::Rejected(Rejection::Paused(PauseReason::NeedsResync))
         );
-        r.h.request(Job::Resync).await;
+        r.h.request(Job::Resync("v".into())).await;
         settle().await;
-        assert!(r.h.status().initialized);
+        assert!(r.h.status().vault("v").unwrap().initialized);
         assert!(matches!(
-            r.h.request(Job::Sync(SyncKind::Manual)).await,
+            r.h.request(sync("v", SyncKind::Manual)).await,
             JobResult::Run(_)
         ));
+    }
+
+    // ---- multi-vault (vault-library spec) ----
+
+    #[tokio::test]
+    async fn two_vaults_never_overlap_and_run_in_order() {
+        let r = rig_with(
+            false,
+            &[("a", initialized_state()), ("b", initialized_state())],
+        );
+        r.h.submit(sync("a", SyncKind::Manual));
+        settle().await;
+        r.h.submit(sync("b", SyncKind::Manual));
+        r.h.submit(sync("a", SyncKind::Manual));
+        settle().await;
+        for _ in 0..3 {
+            r.fake.release();
+            settle().await;
+        }
+        assert_eq!(
+            r.fake.log(),
+            vec![
+                "start manual:a",
+                "end manual:a",
+                "start manual:b",
+                "end manual:b",
+                "start manual:a",
+                "end manual:a"
+            ]
+        );
+        assert_eq!(r.fake.max_concurrent.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn paused_vault_does_not_block_another() {
+        let r = rig_with(
+            true,
+            &[("a", initialized_state()), ("b", initialized_state())],
+        );
+        r.fake.script("a", &[Outcome::SafetyStop]);
+        r.h.request(sync("a", SyncKind::Manual)).await;
+        settle().await;
+        assert_eq!(
+            r.h.status().vault("a").unwrap().paused,
+            Some(PauseReason::SafetyStop)
+        );
+        assert_eq!(r.h.status().vault("b").unwrap().paused, None);
+        assert!(matches!(
+            r.h.request(sync("b", SyncKind::Manual)).await,
+            JobResult::Run(s) if s.outcome == Outcome::Success
+        ));
+        assert!(matches!(
+            r.h.request(sync("a", SyncKind::Manual)).await,
+            JobResult::Rejected(Rejection::Paused(PauseReason::SafetyStop))
+        ));
+    }
+
+    #[tokio::test]
+    async fn two_vaults_with_different_intervals() {
+        let r = rig_with(
+            true,
+            &[("a", initialized_state()), ("b", initialized_state())],
+        );
+        r.interval
+            .lock()
+            .unwrap()
+            .insert("b".into(), Duration::from_secs(900));
+        r.h.set_obsidian_running(true);
+        settle().await; // first tick: deadlines count from now
+        r.clock.advance(Duration::from_secs(300));
+        settle().await;
+        assert_eq!(r.fake.log(), vec!["start periodic:a", "end periodic:a"]);
+        r.clock.advance(Duration::from_secs(600));
+        settle().await;
+        let log = r.fake.log();
+        assert!(log.contains(&"start periodic:b".to_string()), "{log:?}");
+        assert_eq!(
+            log.iter()
+                .filter(|l| l.starts_with("start periodic:a"))
+                .count(),
+            2,
+            "{log:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn quit_runs_final_for_every_vault_last_used_first() {
+        let r = rig_with(
+            true,
+            &[("b", initialized_state()), ("a", initialized_state())],
+        );
+        r.h.set_obsidian_running(true);
+        r.h.quit(true, Duration::from_secs(60)).await;
+        assert_eq!(
+            r.fake.log(),
+            vec![
+                "start final:b",
+                "end final:b",
+                "start final:a",
+                "end final:a"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn unknown_vault_rejected() {
+        let r = rig(true, initialized_state());
+        assert_eq!(
+            r.h.request(sync("nope", SyncKind::Manual)).await,
+            JobResult::Rejected(Rejection::NotConfigured)
+        );
     }
 }

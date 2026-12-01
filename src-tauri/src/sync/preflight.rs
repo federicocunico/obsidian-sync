@@ -25,6 +25,11 @@ pub enum HazardKind {
     EncodedName {
         original: String,
     },
+    /// Bigger than the provider accepts: skipped by the sync, reported to the user.
+    TooLarge {
+        size: u64,
+        limit: u64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,6 +92,8 @@ pub struct ScanOptions<'a> {
     /// Returns true for vault-relative paths (with `/`) that are excluded by the filters.
     pub excluded: &'a dyn Fn(&str) -> bool,
     pub windows: bool,
+    /// Provider file size limit and the provider's name (design D6).
+    pub max_file: Option<(u64, &'a str)>,
 }
 
 /// Simple matcher for the default and user filter patterns, enough to skip excluded paths.
@@ -157,6 +164,19 @@ pub fn scan(vault: &Path, opts: &ScanOptions<'_>) -> Vec<Hazard> {
                 kind: HazardKind::TrailingDotOrSpace,
                 hint: "Windows does not allow names ending in a dot or space".into(),
             });
+        }
+        if let Some((limit, provider)) = opts.max_file {
+            let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+            if entry.file_type().is_file() && size > limit {
+                hazards.push(Hazard {
+                    path: rel.clone(),
+                    kind: HazardKind::TooLarge { size, limit },
+                    hint: format!(
+                        "Not uploaded: {provider} accepts files up to {}",
+                        crate::library::format_limit(limit)
+                    ),
+                });
+            }
         }
         let stem = name
             .split('.')
@@ -292,8 +312,38 @@ mod tests {
             &ScanOptions {
                 excluded: &m,
                 windows,
+                max_file: None,
             },
         )
+    }
+
+    #[test]
+    fn files_over_the_limit_are_reported() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("small.md"), "x").unwrap();
+        std::fs::create_dir(d.path().join("v")).unwrap();
+        std::fs::write(d.path().join("v/big.mp4"), vec![0u8; 2048]).unwrap();
+        let m = filter_matcher(&defaults());
+        let h = scan(
+            d.path(),
+            &ScanOptions {
+                excluded: &m,
+                windows: false,
+                max_file: Some((1000, "OneDrive")),
+            },
+        );
+        assert_eq!(h.len(), 1, "{h:?}");
+        assert_eq!(h[0].path, "v/big.mp4");
+        assert_eq!(
+            h[0].kind,
+            HazardKind::TooLarge {
+                size: 2048,
+                limit: 1000
+            }
+        );
+        assert!(h[0]
+            .hint
+            .starts_with("Not uploaded: OneDrive accepts files up to"));
     }
 
     fn touch(dir: &Path, rel: &str) {

@@ -24,15 +24,35 @@ impl AppPaths {
     pub fn rclone_conf(&self) -> PathBuf {
         self.config_dir.join("rclone.conf")
     }
+    /// v0.1 layout only (read by the import).
     pub fn filters_txt(&self) -> PathBuf {
         self.config_dir.join("filters.txt")
+    }
+    pub fn filters_dir(&self) -> PathBuf {
+        self.config_dir.join("filters")
+    }
+    /// Per-vault filters file (design D1).
+    pub fn vault_filters(&self, vault_id: &str) -> PathBuf {
+        self.filters_dir().join(format!("{vault_id}.txt"))
+    }
+    pub fn vault_dir(&self, vault_id: &str) -> PathBuf {
+        self.data_dir.join("vaults").join(vault_id)
+    }
+    pub fn vault_state(&self, vault_id: &str) -> PathBuf {
+        self.vault_dir(vault_id).join("state.json")
+    }
+    /// Per-vault bisync `--workdir`.
+    pub fn vault_workdir(&self, vault_id: &str) -> PathBuf {
+        self.vault_dir(vault_id).join("bisync")
     }
     pub fn credentials_dir(&self) -> PathBuf {
         self.config_dir.join("credentials")
     }
+    /// v0.1 layout only (read by the import).
     pub fn state_json(&self) -> PathBuf {
         self.data_dir.join("state.json")
     }
+    /// v0.1 layout only (read by the import).
     pub fn bisync_workdir(&self) -> PathBuf {
         self.data_dir.join("bisync")
     }
@@ -49,7 +69,7 @@ impl AppPaths {
             &self.data_dir,
             &self.log_dir,
             &self.credentials_dir(),
-            &self.bisync_workdir(),
+            &self.filters_dir(),
             &self.cache_dir(),
             &self.runs_dir(),
         ] {
@@ -158,6 +178,14 @@ pub fn load_config(paths: &AppPaths) -> io::Result<Loaded<Config>> {
                     format!("config schema {version} is newer than this app supports"),
                 );
             }
+            if version < 2 {
+                // v0.1 configurations live under the old app identifier and are imported from
+                // there (config::import); a v1 file here is unexpected.
+                return corrupt(
+                    &path,
+                    format!("config schema {version} is not supported here"),
+                );
+            }
             let migrated = migrate_config(value, version);
             match serde_json::from_value::<Config>(migrated) {
                 Ok(cfg) => {
@@ -184,8 +212,8 @@ fn corrupt<T>(path: &Path, error: String) -> io::Result<Loaded<T>> {
     Ok(Loaded::Corrupt { backup, error })
 }
 
-/// Step-by-step forward migrations. v1 is the first schema, so there is nothing to do yet;
-/// each future version adds one `if version < N { … }` block.
+/// Step-by-step forward migrations from schema 2 on; each future version adds one
+/// `if version < N { … }` block. (Schema 1 is handled by the import from v0.1.)
 fn migrate_config(mut value: serde_json::Value, version: u32) -> serde_json::Value {
     let _ = version;
     if let Some(obj) = value.as_object_mut() {
@@ -198,16 +226,21 @@ pub fn save_config(paths: &AppPaths, cfg: &Config) -> io::Result<()> {
     write_json(&paths.config_json(), cfg)
 }
 
-/// `state.json` is derived data: a corrupt one is backed up and replaced by a fresh default.
-pub fn load_state(paths: &AppPaths) -> io::Result<State> {
-    Ok(match load_json::<State>(&paths.state_json())? {
+/// A vault's `state.json` is derived data: a corrupt one is backed up and replaced by a fresh
+/// default.
+pub fn load_vault_state(paths: &AppPaths, vault_id: &str) -> io::Result<State> {
+    load_state_at(&paths.vault_state(vault_id))
+}
+
+pub fn save_vault_state(paths: &AppPaths, vault_id: &str, state: &State) -> io::Result<()> {
+    write_json(&paths.vault_state(vault_id), state)
+}
+
+pub fn load_state_at(path: &Path) -> io::Result<State> {
+    Ok(match load_json::<State>(path)? {
         Loaded::Ok(s) if s.schema_version <= STATE_SCHEMA_VERSION => s,
         Loaded::Ok(_) | Loaded::Missing | Loaded::Corrupt { .. } => State::default(),
     })
-}
-
-pub fn save_state(paths: &AppPaths, state: &State) -> io::Result<()> {
-    write_json(&paths.state_json(), state)
 }
 
 #[cfg(test)]
@@ -226,19 +259,7 @@ mod tests {
     fn sample() -> Config {
         Config {
             schema_version: CONFIG_SCHEMA_VERSION,
-            vault: Some(VaultBinding {
-                path: "/Users/me/My Vault".into(),
-                profile_id: "abc".into(),
-                remote_target: RemoteTarget {
-                    folder_id: Some("1AbCdEf".into()),
-                    path: String::new(),
-                },
-            }),
-            sync: SyncSettings {
-                interval_min: 7,
-                extra_excludes: vec!["*.pdf".into()],
-            },
-            profiles: vec![Profile {
+            accounts: vec![Profile {
                 id: "abc".into(),
                 label: "Work".into(),
                 kind: ProfileKind::DriveOauth,
@@ -246,10 +267,34 @@ mod tests {
                 shared_drive_id: None,
                 custom_client: false,
                 identity: Some("me@example.com".into()),
-                target: None,
+                root: RemoteTarget {
+                    folder_id: None,
+                    path: "Obsidian".into(),
+                },
+                drive_id: None,
+                app_client: false,
                 validated_at: None,
             }],
+            vaults: vec![Vault {
+                id: "v1".into(),
+                name: "My Vault".into(),
+                account_id: "abc".into(),
+                remote_path: "Obsidian/My Vault".into(),
+                local_path: "/Users/me/My Vault".into(),
+                interval_min: 7,
+                extra_excludes: vec!["*.pdf".into()],
+            }],
+            last_used_vault: Some("v1".into()),
         }
+    }
+
+    #[test]
+    fn v1_file_in_new_location_is_not_loaded() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        p.ensure().unwrap();
+        fs::write(p.config_json(), br#"{"schema_version":1,"profiles":[]}"#).unwrap();
+        assert!(matches!(load_config(&p).unwrap(), Loaded::Corrupt { .. }));
     }
 
     #[test]
@@ -319,9 +364,14 @@ mod tests {
             consecutive_transient: 2,
             ..State::default()
         };
-        save_state(&p, &s).unwrap();
-        assert_eq!(load_state(&p).unwrap(), s);
-        fs::write(p.state_json(), b"garbage").unwrap();
-        assert_eq!(load_state(&p).unwrap(), State::default());
+        save_vault_state(&p, "v1", &s).unwrap();
+        assert_eq!(load_vault_state(&p, "v1").unwrap(), s);
+        assert_eq!(
+            load_vault_state(&p, "v2").unwrap(),
+            State::default(),
+            "per vault"
+        );
+        fs::write(p.vault_state("v1"), b"garbage").unwrap();
+        assert_eq!(load_vault_state(&p, "v1").unwrap(), State::default());
     }
 }

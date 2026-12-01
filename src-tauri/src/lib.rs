@@ -4,6 +4,7 @@ pub mod accounts;
 pub mod app_state;
 pub mod commands;
 pub mod config;
+pub mod library;
 pub mod notify;
 pub mod obsidian;
 pub mod rclone;
@@ -66,23 +67,29 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_status,
             commands::get_config,
-            commands::check_vault,
-            commands::set_vault,
-            commands::save_settings,
+            commands::propose_local_folder,
+            commands::check_local_folder,
+            commands::add_vault,
+            commands::remove_vault,
+            commands::save_vault_settings,
+            commands::list_providers,
             commands::list_profiles,
             commands::add_sa_profile,
             commands::start_oauth,
             commands::cancel_oauth,
             commands::delete_profile,
             commands::rename_profile,
-            commands::set_profile_target,
-            commands::bind_profile,
+            commands::set_account_root,
             commands::validate_profile,
+            commands::list_remote,
+            commands::drop_files,
             commands::preview_resync,
             commands::run_resync,
             commands::confirm_deletions,
             commands::sync_now,
-            commands::open_obsidian,
+            commands::sync_all,
+            commands::open_vault,
+            commands::show_vault_folder,
             commands::list_runs,
             commands::read_run_log,
             commands::open_log_dir,

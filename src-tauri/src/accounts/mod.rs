@@ -3,4 +3,5 @@
 pub mod oauth;
 pub mod oauth_clients;
 pub mod profiles;
+pub mod public_apps;
 pub mod validate;

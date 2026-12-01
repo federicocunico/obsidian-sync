@@ -12,13 +12,16 @@ pub struct Notification {
     pub route: &'static str,
 }
 
+/// Notification for a finished run of vault `vault` (its name), if any. Titles name the vault
+/// so several vaults stay distinguishable (vault-library spec).
 pub fn for_run(
     job: &Job,
     s: &RunSummary,
     consecutive_transient: u32,
+    vault: &str,
     account: &str,
 ) -> Option<Notification> {
-    if matches!(job, Job::Preview { .. } | Job::Validate(_)) {
+    if matches!(job, Job::Preview { .. } | Job::Validate(_) | Job::List(_)) {
         return None;
     }
     let cause = s
@@ -28,12 +31,12 @@ pub fn for_run(
         .unwrap_or_else(|| s.outcome.label().to_string());
     let n = |title: &str, body: String, route| {
         Some(Notification {
-            title: title.into(),
+            title: format!("{vault}: {title}"),
             body,
             route,
         })
     };
-    let is_final = matches!(job, Job::Sync(SyncKind::Final));
+    let is_final = matches!(job, Job::Sync(_, SyncKind::Final));
     match s.outcome {
         Outcome::Success | Outcome::Cancelled => None,
         Outcome::SuccessWithConflicts => {
@@ -99,12 +102,14 @@ mod tests {
             log_file: "l".into(),
         }
     }
-    const P: Job = Job::Sync(SyncKind::Periodic);
+    fn p() -> Job {
+        Job::Sync("v".into(), SyncKind::Periodic)
+    }
 
     #[test]
     fn no_noise_on_success() {
         for _ in 0..10 {
-            assert_eq!(for_run(&P, &s(Outcome::Success), 0, "a"), None);
+            assert_eq!(for_run(&p(), &s(Outcome::Success), 0, "Lavoro", "a"), None);
         }
     }
 
@@ -117,12 +122,18 @@ mod tests {
             (Outcome::QuotaExceeded, "#/recovery"),
             (Outcome::ConfigError, "#/recovery"),
         ] {
-            assert_eq!(for_run(&P, &s(o), 0, "Work").unwrap().route, route, "{o:?}");
+            assert_eq!(
+                for_run(&p(), &s(o), 0, "Lavoro", "Work").unwrap().route,
+                route,
+                "{o:?}"
+            );
         }
-        assert!(for_run(&P, &s(Outcome::QuotaExceeded), 0, "Work Drive")
-            .unwrap()
-            .body
-            .contains("Work Drive"));
+        assert!(
+            for_run(&p(), &s(Outcome::QuotaExceeded), 0, "Lavoro", "Work Drive")
+                .unwrap()
+                .body
+                .contains("Work Drive")
+        );
     }
 
     #[test]
@@ -132,7 +143,7 @@ mod tests {
             path: "Daily/2026-11-29.md".into(),
             copies: vec![],
         }];
-        assert!(for_run(&P, &r, 0, "a")
+        assert!(for_run(&p(), &r, 0, "Lavoro", "a")
             .unwrap()
             .body
             .contains("Daily/2026-11-29.md"));
@@ -140,27 +151,41 @@ mod tests {
 
     #[test]
     fn transient_only_at_third_and_failed_final() {
-        assert_eq!(for_run(&P, &s(Outcome::TransientError), 1, "a"), None);
-        assert_eq!(for_run(&P, &s(Outcome::TransientError), 2, "a"), None);
-        assert!(for_run(&P, &s(Outcome::TransientError), 3, "a").is_some());
-        assert_eq!(for_run(&P, &s(Outcome::TransientError), 4, "a"), None);
+        assert_eq!(
+            for_run(&p(), &s(Outcome::TransientError), 1, "Lavoro", "a"),
+            None
+        );
+        assert_eq!(
+            for_run(&p(), &s(Outcome::TransientError), 2, "Lavoro", "a"),
+            None
+        );
+        assert!(for_run(&p(), &s(Outcome::TransientError), 3, "Lavoro", "a").is_some());
+        assert_eq!(
+            for_run(&p(), &s(Outcome::TransientError), 4, "Lavoro", "a"),
+            None
+        );
         let f = for_run(
-            &Job::Sync(SyncKind::Final),
+            &Job::Sync("v".into(), SyncKind::Final),
             &s(Outcome::TransientError),
             1,
+            "Lavoro",
             "a",
         )
         .unwrap();
-        assert_eq!(f.title, "Local changes not yet uploaded");
+        assert_eq!(f.title, "Lavoro: Local changes not yet uploaded");
     }
 
     #[test]
     fn previews_never_notify() {
         assert_eq!(
             for_run(
-                &Job::Preview { resync: true },
+                &Job::Preview {
+                    vault: "v".into(),
+                    resync: true
+                },
                 &s(Outcome::NeedsResync),
                 0,
+                "Lavoro",
                 "a"
             ),
             None

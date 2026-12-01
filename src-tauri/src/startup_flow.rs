@@ -8,9 +8,10 @@ use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_notification::NotificationExt;
 
 use crate::app_state::{AppCore, Boot};
+use crate::config::import::ImportOutcome;
 use crate::config::store::{self, Loaded};
 use crate::obsidian::{monitor, registry};
-use crate::startup::{self, BootDecision};
+use crate::startup::{self, BootDecision, VaultInit};
 use crate::sync::coordinator::{self, CoordEvent, Hooks, Job, JobResult, SyncKind, SystemClock};
 use crate::sync::engine::EngineExecutor;
 use crate::{notify, tray, update_check};
@@ -54,7 +55,6 @@ pub fn start_coordinator(app: &AppHandle, core: &Arc<AppCore>) {
     if core.coord.get().is_some() {
         return;
     }
-    let state = store::load_state(&core.paths).unwrap_or_default();
     let exec = Arc::new(EngineExecutor {
         engine: core.runner.clone(),
         provider: core.clone(),
@@ -66,37 +66,49 @@ pub fn start_coordinator(app: &AppHandle, core: &Arc<AppCore>) {
             })
         },
     });
-    let paths = core.paths.clone();
-    let (c1, c2) = (core.clone(), core.clone());
+    let (p1, p2) = (core.paths.clone(), core.paths.clone());
+    let (c1, c2, c3) = (core.clone(), core.clone(), core.clone());
     let app2 = app.clone();
     let hooks = Hooks {
-        save_state: Box::new(move |s| {
-            if let Err(e) = store::save_state(&paths, s) {
-                log::error!("could not save state.json: {e}");
+        vaults: Box::new(move || AppCore::vault_order(&c3.config())),
+        load_state: Box::new(move |id| store::load_vault_state(&p1, id).unwrap_or_default()),
+        save_state: Box::new(move |id, s| {
+            if let Err(e) = store::save_vault_state(&p2, id, s) {
+                log::error!("could not save the state of vault {id}: {e}");
             }
         }),
         emit: Arc::new(move |ev| on_coord_event(&app2, ev)),
-        interval: Box::new(move || Duration::from_secs(c1.config().sync.interval_min as u64 * 60)),
-        fingerprint: Box::new(move || c2.fingerprint()),
+        interval: Box::new(move |id| {
+            let min = c1
+                .config()
+                .vault(id)
+                .map(|v| v.interval_min)
+                .unwrap_or(crate::config::DEFAULT_INTERVAL_MIN);
+            Duration::from_secs(min as u64 * 60)
+        }),
+        fingerprint: Box::new(move |id| c2.fingerprint(id)),
     };
     let handle = coordinator::spawn(
         exec,
         Arc::new(SystemClock),
         hooks,
-        state,
         Duration::from_secs(30),
         crate::rclone::runner::Engine::engine_error(&*core.runner),
     );
     let _ = core.coord.set(handle.clone());
     // Obsidian process monitor → coordinator.
+    let core2 = core.clone();
     monitor::spawn(
         monitor::SysinfoSource::default(),
         monitor::POLL,
         move |t, running| {
             handle.set_obsidian_running(running);
             if t == monitor::Transition::Closed {
-                log::info!("Obsidian closed: running final sync");
-                handle.submit(Job::Sync(SyncKind::Final));
+                // Final sync of every vault, last used first; paused ones are rejected.
+                log::info!("Obsidian closed: running final syncs");
+                for id in AppCore::vault_order(&core2.config()) {
+                    handle.submit(Job::Sync(id, SyncKind::Final));
+                }
             }
         },
     );
@@ -118,16 +130,22 @@ fn on_coord_event(app: &AppHandle, ev: CoordEvent) {
         } => {
             let core = app.state::<Arc<AppCore>>();
             let cfg = core.config();
-            let account = cfg
-                .vault
-                .as_ref()
-                .and_then(|v| crate::accounts::profiles::find(&cfg, &v.profile_id))
+            let vault = job.vault().and_then(|id| cfg.vault(id));
+            let vault_name = vault.map(|v| v.name.clone()).unwrap_or_default();
+            let account = vault
+                .and_then(|v| cfg.account(&v.account_id))
                 .map(|p| p.label.clone())
                 .unwrap_or_default();
-            if let Some(n) = notify::for_run(&job, &summary, consecutive_transient, &account) {
+            if let Some(n) =
+                notify::for_run(&job, &summary, consecutive_transient, &vault_name, &account)
+            {
                 // Notification clicks are not delivered on desktop; the route is remembered so
-                // the next window open (tray status entry) lands on the relevant screen.
-                *core.pending_route.lock().unwrap() = Some(n.route.to_string());
+                // the next window open lands on the relevant screen.
+                let route = match job.vault() {
+                    Some(id) => format!("{}?vault={id}", n.route),
+                    None => n.route.to_string(),
+                };
+                *core.pending_route.lock().unwrap() = Some(route);
                 if let Err(e) = app
                     .notification()
                     .builder()
@@ -138,9 +156,9 @@ fn on_coord_event(app: &AppHandle, ev: CoordEvent) {
                     log::warn!("notification failed: {e}");
                 }
             }
-            let _ = app.emit("run://finished", summary);
+            let _ = app.emit("run://finished", (job.vault().map(String::from), summary));
         }
-        CoordEvent::TickSkipped => {}
+        CoordEvent::TickSkipped(_) => {}
     }
 }
 
@@ -160,7 +178,7 @@ pub fn spawn_update_checks(app: AppHandle, core: Arc<AppCore>) {
                             .builder()
                             .title("Update available")
                             .body(format!(
-                                "Version {} of Obsidian GDrive Launcher is available.",
+                                "Version {} of Obsidian Manager is available.",
                                 info.version
                             ))
                             .show();
@@ -177,61 +195,115 @@ pub fn spawn_update_checks(app: AppHandle, core: Arc<AppCore>) {
     });
 }
 
+/// Import a v0.1 installation once, when there is no configuration yet (app-identity spec).
+fn import_legacy(core: &AppCore) -> Option<String> {
+    if core.paths.config_json().exists() {
+        return None;
+    }
+    let old = crate::config::import::legacy_paths(&core.paths)?;
+    match crate::config::import::import_v01(&old, &core.paths) {
+        ImportOutcome::Nothing => None,
+        ImportOutcome::Imported { vault } => {
+            log::info!("imported the v0.1 configuration as vault {vault:?}");
+            None
+        }
+        ImportOutcome::Failed { reason } => {
+            log::error!("v0.1 import failed: {reason}");
+            Some(format!(
+                "The settings of the previous version could not be imported ({reason}). Your files were not touched; connect your account again."
+            ))
+        }
+    }
+}
+
 /// Initial boot.
 pub async fn boot(app: AppHandle, core: Arc<AppCore>) {
     spawn_update_checks(app.clone(), core.clone());
     if let Err(e) = core.runner.probe().await {
         log::error!("{e}");
     }
+    let import_notice = import_legacy(&core);
     let loaded = store::load_config(&core.paths).unwrap_or(Loaded::Missing);
     if let Loaded::Ok(c) = &loaded {
-        // Regenerate filters.txt and rclone.conf from config.json (keeping stored tokens), so
-        // a deleted or outdated generated file never breaks a run.
+        // Regenerate the filters files and rclone.conf from config.json (keeping stored
+        // secrets), so a deleted or outdated generated file never breaks a run.
         if let Err(e) = core.persist(c.clone(), None).await {
             log::error!("could not regenerate generated config files: {e}");
             *core.config.write().unwrap() = c.clone();
         }
     }
-    let state = store::load_state(&core.paths).unwrap_or_default();
-    let fp = match &loaded {
-        Loaded::Ok(c) => AppCore::fingerprint_of(c),
-        _ => None,
-    };
-    let decision = startup::decide(&loaded, &state, fp.as_deref());
+    let decision = startup::decide(&loaded, |id| {
+        let st = store::load_vault_state(&core.paths, id).unwrap_or_default();
+        let fp = core.fingerprint(id);
+        VaultInit {
+            initialized: st.is_initialized_for(fp.as_deref()),
+            stale: st.initialized,
+        }
+    });
+    start_coordinator(&app, &core);
     match decision {
-        BootDecision::Onboarding { .. } => {
-            start_coordinator(&app, &core);
+        BootDecision::Onboarding {
+            step,
+            vault,
+            notice,
+        } => {
+            let decision = BootDecision::Onboarding {
+                step,
+                vault,
+                notice: notice.or(import_notice),
+            };
             set_boot(&app, &core, Boot::Onboarding { decision });
             show_route(&app, "#/wizard");
         }
-        BootDecision::Launch => {
-            show_route(&app, "#/status");
-            start_coordinator(&app, &core);
-            prelaunch_and_open(app, core).await;
+        BootDecision::Launch {
+            vault,
+            needs_resync,
+        } => {
+            if !needs_resync.is_empty() {
+                log::info!("vaults waiting for their initial sync: {needs_resync:?}");
+            }
+            prelaunch_and_open(app.clone(), core.clone(), vault.clone()).await;
+            // The other vaults are synced afterwards in the background.
+            if let Some(c) = core.coord.get() {
+                for id in AppCore::vault_order(&core.config()) {
+                    if id != vault && !needs_resync.contains(&id) {
+                        c.submit(Job::Sync(id, SyncKind::Manual));
+                    }
+                }
+            }
         }
     }
 }
 
-/// Pre-launch sync then open Obsidian; on failure, show the decision screen.
-pub async fn prelaunch_and_open(app: AppHandle, core: Arc<AppCore>) {
-    show_route(&app, "#/status");
-    set_boot(&app, &core, Boot::Syncing);
-    let res = core.coord().request(Job::Sync(SyncKind::PreLaunch)).await;
+/// Pre-launch sync of a vault, then open Obsidian on it; on failure, show the decision screen.
+pub async fn prelaunch_and_open(app: AppHandle, core: Arc<AppCore>, vault: String) {
+    show_route(&app, &format!("#/status?vault={vault}"));
+    set_boot(
+        &app,
+        &core,
+        Boot::Syncing {
+            vault: vault.clone(),
+        },
+    );
+    let res = core
+        .coord()
+        .request(Job::Sync(vault.clone(), SyncKind::PreLaunch))
+        .await;
     let summary = match res {
         JobResult::Run(s) => s,
         JobResult::Rejected(r) => {
             // Paused (needs resync, safety stop, settings changed…) or not configured: never
             // open Obsidian automatically; the recovery screen explains what to do.
-            log::warn!("pre-launch sync rejected: {r:?}");
+            log::warn!("pre-launch sync of {vault} rejected: {r:?}");
             set_boot(&app, &core, Boot::Resident);
-            show_route(&app, "#/recovery");
+            show_route(&app, &format!("#/recovery?vault={vault}"));
             return;
         }
         _ => return,
     };
     if summary.outcome.is_success() {
         set_boot(&app, &core, Boot::Launching);
-        match crate::commands::open_obsidian_now(&app, &core) {
+        match crate::commands::open_obsidian_now(&app, &core, &vault) {
             Ok(r) if r.opened && r.registration != registry::Registration::NotRegistered => {
                 set_boot(&app, &core, Boot::Resident);
                 hide_main(&app);
@@ -251,27 +323,41 @@ pub async fn prelaunch_and_open(app: AppHandle, core: Arc<AppCore>) {
             &app,
             &core,
             Boot::Decision {
+                vault,
                 summary: Box::new(summary),
             },
         );
     }
 }
 
-/// Second launch from the shortcut while resident.
+/// The last used vault that can sync, if any.
+fn launch_target(core: &AppCore) -> Option<String> {
+    let st = core.coord.get()?.status();
+    AppCore::vault_order(&core.config())
+        .into_iter()
+        .find(|id| st.vault(id).is_some_and(|v| v.initialized))
+}
+
+fn is_obsidian_running(core: &AppCore) -> bool {
+    core.coord
+        .get()
+        .map(|c| c.status().obsidian_running)
+        .unwrap_or(false)
+}
+
+/// Second launch from the shortcut while resident: library when Obsidian runs, otherwise the
+/// pre-launch sync of the last used vault.
 pub fn on_second_instance(app: &AppHandle) {
     let core = app.state::<Arc<AppCore>>().inner().clone();
     let boot = core.boot.lock().unwrap().clone();
     match boot {
         Boot::Resident => {
-            let obsidian_running = core
-                .coord
-                .get()
-                .map(|c| c.status().obsidian_running)
-                .unwrap_or(false);
-            if obsidian_running {
-                let _ = crate::commands::open_obsidian_now(app, &core);
+            if is_obsidian_running(&core) {
+                show_route(app, "#/library");
+            } else if let Some(v) = launch_target(&core) {
+                tauri::async_runtime::spawn(prelaunch_and_open(app.clone(), core, v));
             } else {
-                tauri::async_runtime::spawn(prelaunch_and_open(app.clone(), core));
+                show_route(app, "#/library");
             }
         }
         Boot::Onboarding { .. } => show_route(app, "#/wizard"),
@@ -281,28 +367,47 @@ pub fn on_second_instance(app: &AppHandle) {
 
 pub fn on_tray_menu(app: &AppHandle, id: &str) {
     let core = app.state::<Arc<AppCore>>().inner().clone();
+    if let Some(rest) = id.strip_prefix("vault:") {
+        let Some((vault, action)) = rest.rsplit_once(':') else {
+            return;
+        };
+        let vault = vault.to_string();
+        match action {
+            "status" => show_route(app, &format!("#/recovery?vault={vault}")),
+            "sync" => {
+                if let Some(c) = core.coord.get() {
+                    c.submit(Job::Sync(vault, SyncKind::Manual));
+                }
+            }
+            "open" => {
+                if is_obsidian_running(&core) {
+                    if let Err(e) = crate::commands::open_obsidian_now(app, &core, &vault) {
+                        log::warn!("{e}");
+                    }
+                } else {
+                    tauri::async_runtime::spawn(prelaunch_and_open(app.clone(), core, vault));
+                }
+            }
+            _ => {}
+        }
+        return;
+    }
     match id {
-        "status" => show_route(app, "#/recovery"),
-        "sync_now" => {
+        "status" => show_route(app, "#/library"),
+        "sync_all" => {
             if let Some(c) = core.coord.get() {
-                c.submit(Job::Sync(SyncKind::Manual));
+                let st = c.status();
+                for v in AppCore::vault_order(&core.config()) {
+                    if st
+                        .vault(&v)
+                        .is_some_and(|s| s.paused.is_none() && s.initialized)
+                    {
+                        c.submit(Job::Sync(v, SyncKind::Manual));
+                    }
+                }
             }
         }
-        "open_obsidian" => {
-            let running = core
-                .coord
-                .get()
-                .map(|c| c.status().obsidian_running)
-                .unwrap_or(false);
-            if running {
-                let _ = crate::commands::open_obsidian_now(app, &core);
-            } else if core.coord.get().is_some() && core.fingerprint().is_some() {
-                tauri::async_runtime::spawn(prelaunch_and_open(app.clone(), core));
-            } else {
-                show_route(app, "#/wizard");
-            }
-        }
-        "settings" => show_route(app, "#/settings"),
+        "manager" => show_route(app, "#/library"),
         "logs" => show_route(app, "#/logs"),
         "quit" => {
             let app = app.clone();
@@ -326,7 +431,8 @@ pub async fn quit(app: AppHandle) {
             st.running,
             st.obsidian_running
         );
-        c.quit(st.obsidian_running && st.initialized, QUIT_BUDGET)
+        let any_initialized = st.vaults.iter().any(|v| v.initialized);
+        c.quit(st.obsidian_running && any_initialized, QUIT_BUDGET)
             .await;
     }
     if let Some(oauth) = core.oauth.lock().unwrap().as_ref() {

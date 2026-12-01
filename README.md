@@ -248,6 +248,42 @@ macOS (two `.dmg`) installers, uploads them to a **draft** release, and publishe
 only when every build succeeded. No repository secret is needed (only the automatic
 `GITHUB_TOKEN`): the app contains no OAuth secret and no update-signing key.
 
+### App registrations (Dropbox and Microsoft)
+
+Dropbox and OneDrive login need the project's own app registrations. They contain **no secret**:
+the app uses OAuth with PKCE and a loopback redirect, and only the public app/client ID is
+compiled into the app (`src-tauri/src/accounts/public_apps.rs`). One-time setup, free:
+
+**Dropbox**
+
+1. Open [dropbox.com/developers/apps](https://www.dropbox.com/developers/apps) → **Create app**.
+2. **Scoped access**, access type **Full Dropbox**, name `Obsidian Manager` (the name cannot
+   contain "Dropbox" and cannot be changed after production approval).
+3. **Settings**: add the redirect URI `http://localhost:53682/`. Leave "Allow public clients
+   (Implicit Grant & PKCE)" enabled. Set the privacy policy URL to this repository's
+   `PRIVACY.md`.
+4. **Permissions**: enable `files.metadata.read`, `files.metadata.write`, `files.content.read`,
+   `files.content.write` and `account_info.read`, then **Submit**.
+5. Copy the **App key** (not the secret) into `DROPBOX_APP_KEY` in `public_apps.rs`.
+6. The app starts in *development* status (up to 500 users). When the dashboard shows about 40
+   linked users, click **Apply for production**: after 50 users Dropbox gives two weeks before it
+   blocks new logins until approval.
+
+**Microsoft (OneDrive, personal accounts)**
+
+1. Open [entra.microsoft.com](https://entra.microsoft.com) → **App registrations** → **New
+   registration**. If you have no directory yet, create a free one when prompted.
+2. Name `Obsidian Manager`; supported account types **Personal Microsoft accounts only**;
+   redirect URI platform **Public client/native (mobile & desktop)** with `http://localhost`.
+3. **Authentication**: set **Allow public client flows** to **Yes**. Create no client secret.
+4. **API permissions**: Microsoft Graph delegated `Files.ReadWrite`, `User.Read`,
+   `offline_access`.
+5. **Branding & properties**: privacy statement URL → this repository's `PRIVACY.md`.
+6. Copy the **Application (client) ID** into `ONEDRIVE_CLIENT_ID` in `public_apps.rs`.
+
+Keep both developer accounts protected with two-step verification: whoever controls them can
+change the apps' redirect URIs.
+
 ### Cutting a release
 
 1. Bump the version in **all three** files to the same value: `package.json`,

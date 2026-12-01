@@ -11,9 +11,9 @@ use ogl_lib::rclone::args::{self, BisyncOpts, BisyncPaths};
 use ogl_lib::rclone::runner::{CancelHandle, Engine, RcloneRunner, RunSpec};
 use ogl_lib::sync::classify::{Outcome, Termination};
 use ogl_lib::sync::coordinator::{
-    ExecCtx, Executor, Job, JobResult, Rejection, SyncKind, ValidateArgs,
+    ExecCtx, Executor, Job, JobResult, ListArgs, Rejection, SyncKind, ValidateArgs,
 };
-use ogl_lib::sync::engine::{ContextProvider, EngineExecutor, SyncContext};
+use ogl_lib::sync::engine::{ContextProvider, EngineExecutor, ListContext, SyncContext};
 use ogl_lib::sync::runs::RunLog;
 
 fn bundled() -> PathBuf {
@@ -38,8 +38,11 @@ fn bundled() -> PathBuf {
 
 struct Local(SyncContext);
 impl ContextProvider for Local {
-    fn sync_context(&self) -> Result<SyncContext, Rejection> {
+    fn sync_context(&self, _vault: &str) -> Result<SyncContext, Rejection> {
         Ok(self.0.clone())
+    }
+    fn list_context(&self, _: &ListArgs) -> Result<ListContext, Rejection> {
+        Err(Rejection::NotConfigured)
     }
     fn validate_context(
         &self,
@@ -86,6 +89,7 @@ fn rig() -> Rig {
             .map(|s| s.to_string())
             .collect(),
         windows: cfg!(windows),
+        max_file: None,
     };
     let engine = Arc::new(RcloneRunner::new(bundled(), conf));
     let exec = EngineExecutor {
@@ -158,7 +162,7 @@ async fn tick() {
 async fn baseline(r: &Rig) {
     write(&r.p1, "a.md", "a0");
     write(&r.p1, "b.md", "b0");
-    let s = run(r, Job::Resync).await;
+    let s = run(r, Job::Resync("v".into())).await;
     assert_eq!(s.outcome, Outcome::Success, "{s:?}");
 }
 
@@ -173,7 +177,7 @@ async fn clean_two_way_sync_and_excludes() {
     write(&r.p2, "new/remote.md", "R");
     write(&r.p1, ".obsidian/workspace.json", "{\"local\":1}");
     write(&r.p1, "img/.DS_Store", "junk");
-    let s = run(&r, Job::Sync(SyncKind::Manual)).await;
+    let s = run(&r, Job::Sync("v".into(), SyncKind::Manual)).await;
     assert_eq!(s.outcome, Outcome::Success, "{s:?}");
     assert_eq!(read(&r.p2, "a.md"), "a1 local");
     assert_eq!(read(&r.p1, "b.md"), "b1 remote");
@@ -188,16 +192,59 @@ async fn clean_two_way_sync_and_excludes() {
 }
 
 #[tokio::test]
+async fn file_over_provider_limit_is_reported_not_failing() {
+    // Limit lowered to 1000 bytes for the test (task 3.4).
+    let mut r = rig();
+    let ctx = SyncContext {
+        max_file: Some((1000, "TestCloud".into())),
+        ..r.ctx.clone()
+    };
+    r.exec = EngineExecutor {
+        engine: r.engine.clone(),
+        provider: Arc::new(Local(ctx)),
+        runlog: r.exec.runlog.clone(),
+        on_step: Arc::new(|_| {}),
+    };
+    baseline(&r).await;
+    tick().await;
+    write(&r.p1, "small.md", "ok");
+    write(&r.p1, "video/big.mp4", &"x".repeat(2000));
+    let s = run(&r, Job::Sync("v".into(), SyncKind::Manual)).await;
+    assert_eq!(s.outcome, Outcome::Success, "{s:?}");
+    assert_eq!(read(&r.p2, "small.md"), "ok");
+    assert!(
+        !r.p2.join("video/big.mp4").exists(),
+        "over the limit: not uploaded"
+    );
+    assert!(
+        r.p1.join("video/big.mp4").exists(),
+        "and never deleted locally"
+    );
+    let h = s
+        .hazards
+        .iter()
+        .find(|h| h.path == "video/big.mp4")
+        .unwrap_or_else(|| panic!("reported: {:?}", s.hazards));
+    assert!(h.hint.contains("TestCloud"), "{}", h.hint);
+    // Following syncs stay clean and keep reporting it.
+    tick().await;
+    let s = run(&r, Job::Sync("v".into(), SyncKind::Manual)).await;
+    assert_eq!(s.outcome, Outcome::Success, "{s:?}");
+    assert!(s.hazards.iter().any(|h| h.path == "video/big.mp4"));
+    assert!(r.p1.join("video/big.mp4").exists());
+}
+
+#[tokio::test]
 async fn both_sides_edit_keeps_both_versions() {
     let r = rig();
     baseline(&r).await;
     tick().await;
     write(&r.p1, "Daily/2026-11-29.md", "");
-    run(&r, Job::Sync(SyncKind::Manual)).await;
+    run(&r, Job::Sync("v".into(), SyncKind::Manual)).await;
     tick().await;
     write(&r.p1, "Daily/2026-11-29.md", "edit on machine B");
     write(&r.p2, "Daily/2026-11-29.md", "edit on machine A");
-    let s = run(&r, Job::Sync(SyncKind::Manual)).await;
+    let s = run(&r, Job::Sync("v".into(), SyncKind::Manual)).await;
     assert_eq!(s.outcome, Outcome::SuccessWithConflicts, "{s:?}");
     assert_eq!(s.conflicts[0].path, "Daily/2026-11-29.md");
     for side in [&r.p1, &r.p2] {
@@ -229,12 +276,15 @@ async fn emptied_vault_is_a_safety_stop() {
     for i in 0..20 {
         write(&r.p1, &format!("n{i}.md"), "x");
     }
-    assert_eq!(run(&r, Job::Resync).await.outcome, Outcome::Success);
+    assert_eq!(
+        run(&r, Job::Resync("v".into())).await.outcome,
+        Outcome::Success
+    );
     let before = files(&r.p2);
     for f in files(&r.p1) {
         std::fs::remove_file(r.p1.join(f)).unwrap();
     }
-    let s = run(&r, Job::Sync(SyncKind::Periodic)).await;
+    let s = run(&r, Job::Sync("v".into(), SyncKind::Periodic)).await;
     assert_eq!(s.outcome, Outcome::SafetyStop, "{s:?}");
     assert_eq!(s.blocked.as_ref().unwrap().side, "local");
     assert_eq!(files(&r.p2), before, "remote untouched");
@@ -242,16 +292,19 @@ async fn emptied_vault_is_a_safety_stop() {
     for i in 0..20 {
         write(&r.p1, &format!("n{i}.md"), "x");
     }
-    assert_eq!(run(&r, Job::Resync).await.outcome, Outcome::Success);
+    assert_eq!(
+        run(&r, Job::Resync("v".into())).await.outcome,
+        Outcome::Success
+    );
     for i in 0..15 {
         std::fs::remove_file(r.p1.join(format!("n{i}.md"))).unwrap();
     }
-    let s = run(&r, Job::Sync(SyncKind::Periodic)).await;
+    let s = run(&r, Job::Sync("v".into(), SyncKind::Periodic)).await;
     assert_eq!(s.outcome, Outcome::SafetyStop);
     assert_eq!(s.blocked.unwrap().count, 15);
     assert_eq!(files(&r.p2).len(), 20);
     // Explicit "Confirm deletions" (--force) applies them.
-    let s = run(&r, Job::ForceDeletions).await;
+    let s = run(&r, Job::ForceDeletions("v".into())).await;
     assert_eq!(s.outcome, Outcome::Success, "{s:?}");
     assert_eq!(files(&r.p2).len(), 5);
 }
@@ -265,7 +318,7 @@ async fn deleted_listings_need_resync_and_resync_prefers_newer() {
             std::fs::remove_file(e.path()).unwrap();
         }
     }
-    let s = run(&r, Job::Sync(SyncKind::Manual)).await;
+    let s = run(&r, Job::Sync("v".into(), SyncKind::Manual)).await;
     assert_eq!(s.outcome, Outcome::NeedsResync, "{s:?}");
     // Guided resync: preview first, then newer-wins resync.
     write(&r.p2, "a.md", "older remote");
@@ -273,7 +326,17 @@ async fn deleted_listings_need_resync_and_resync_prefers_newer() {
     write(&r.p1, "a.md", "newer local");
     tick().await;
     write(&r.p2, "b.md", "newer remote");
-    match r.exec.execute(Job::Preview { resync: true }, ctx().0).await {
+    match r
+        .exec
+        .execute(
+            Job::Preview {
+                vault: "v".into(),
+                resync: true,
+            },
+            ctx().0,
+        )
+        .await
+    {
         JobResult::Preview(s, p) => {
             assert_eq!(s.outcome, Outcome::Success);
             assert!(p.both_sides_non_empty);
@@ -286,11 +349,16 @@ async fn deleted_listings_need_resync_and_resync_prefers_newer() {
         "older remote",
         "preview changes nothing"
     );
-    assert_eq!(run(&r, Job::Resync).await.outcome, Outcome::Success);
+    assert_eq!(
+        run(&r, Job::Resync("v".into())).await.outcome,
+        Outcome::Success
+    );
     assert_eq!(read(&r.p2, "a.md"), "newer local");
     assert_eq!(read(&r.p1, "b.md"), "newer remote");
     assert_eq!(
-        run(&r, Job::Sync(SyncKind::Manual)).await.outcome,
+        run(&r, Job::Sync("v".into(), SyncKind::Manual))
+            .await
+            .outcome,
         Outcome::Success
     );
 }
@@ -360,7 +428,7 @@ async fn graceful_cancel_mid_transfer_recovers_without_resync() {
     baseline(&r).await;
     tick().await;
     interrupt(&r, ogl_lib::sync::coordinator::CANCEL_GRACE).await;
-    let s = run(&r, Job::Sync(SyncKind::Manual)).await;
+    let s = run(&r, Job::Sync("v".into(), SyncKind::Manual)).await;
     assert_eq!(s.outcome, Outcome::Success, "{s:?}");
     assert_eq!(std::fs::metadata(r.p2.join("big.bin")).unwrap().len(), BIG);
 }
@@ -374,11 +442,13 @@ async fn hard_kill_mid_transfer_recovers_without_resync() {
     baseline(&r).await;
     tick().await;
     interrupt(&r, Duration::ZERO).await;
-    let s = run(&r, Job::Sync(SyncKind::Manual)).await;
+    let s = run(&r, Job::Sync("v".into(), SyncKind::Manual)).await;
     assert!(s.outcome.is_success(), "{s:?}");
     assert_eq!(std::fs::metadata(r.p2.join("big.bin")).unwrap().len(), BIG);
     assert_eq!(
-        run(&r, Job::Sync(SyncKind::Manual)).await.outcome,
+        run(&r, Job::Sync("v".into(), SyncKind::Manual))
+            .await
+            .outcome,
         Outcome::Success
     );
 }
@@ -388,7 +458,7 @@ async fn missing_vault_is_config_error_without_running_rclone() {
     let r = rig();
     baseline(&r).await;
     std::fs::remove_dir_all(&r.p1).unwrap();
-    let s = run(&r, Job::Sync(SyncKind::Manual)).await;
+    let s = run(&r, Job::Sync("v".into(), SyncKind::Manual)).await;
     assert_eq!(s.outcome, Outcome::ConfigError);
     assert_eq!(files(&r.p2).len(), 2, "remote untouched");
 }
