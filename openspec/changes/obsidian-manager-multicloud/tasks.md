@@ -64,8 +64,8 @@
 
 ## 8. Release
 
-- [ ] 8.1 Update the README (install, accounts by tier, the vault browser, the MEGA and Google caveats, the unofficial notice), bump to 0.2.0 in the three manifests, and update the CI and release workflows for the new asset names. Verify that CI is green and the update banner of v0.1.0 recognises the renamed installers in a unit test
-  - Nota: README, versione 0.2.0 e workflow (ID pubblici da repository variables) aggiornati; il test del banner riconosce `Obsidian.Manager_0.2.0_*`. I comandi della CI passano in locale su Linux; la CI macOS/Windows parte all'apertura della PR.
+- [x] 8.1 Update the README (install, accounts by tier, the vault browser, the MEGA and Google caveats, the unofficial notice), bump to 0.2.0 in the three manifests, and update the CI and release workflows for the new asset names. Verify that CI is green and the update banner of v0.1.0 recognises the renamed installers in a unit test
+  - Nota: README, versione 0.2.0 e workflow (ID pubblici da repository variables) aggiornati; il test del banner riconosce `Obsidian.Manager_0.2.0_*`. CI verde su macOS e Windows per il commit 0978eb0 su main.
 - [ ] 8.2 End-to-end check on real machines: upgrade from v0.1.0 to v0.2.0 (import without resync), one-click Dropbox and OneDrive login, open two vaults, sync, quit (requires manual verification on macOS/Windows)
 
 ## Workflow follow-up
