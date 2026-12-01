@@ -9,6 +9,10 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+  actions: read
+
 jobs:
   test:
     name: test (${{ matrix.os }})
@@ -17,6 +21,10 @@ jobs:
       matrix:
         os: [macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    # GitHub sometimes finds no macOS runner and drops the job without running it. That must not
+    # mark the commit as failed; the `macos-result` job below still fails the run when the macOS
+    # tests actually ran and failed.
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     defaults:
       run:
         shell: bash
@@ -62,3 +70,26 @@ jobs:
           npm run typecheck
           npm run lint
           npm test
+
+  macos-result:
+    name: macOS result
+    needs: test
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail on real macOS test failures, warn when no runner was available
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          read -r conclusion steps < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" \
+            --jq '.jobs[] | select(.name == "test (macos-latest)") | "\(.conclusion) \(.steps | length)"')
+          echo "macOS job: conclusion=$conclusion steps=$steps"
+          if [ "$conclusion" = "success" ]; then
+            exit 0
+          fi
+          if [ "${steps:-0}" -eq 0 ]; then
+            echo "::warning::No macOS runner was available, so the macOS tests did not run on this commit. Re-run the macOS job to test it."
+            exit 0
+          fi
+          echo "::error::The macOS tests ran and failed (conclusion: $conclusion)."
+          exit 1
