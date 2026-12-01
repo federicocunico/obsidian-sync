@@ -20,6 +20,11 @@ else
   BUNDLES ?=
 endif
 
+# App version for local builds: the latest vX.Y.Z tag (what users got last), passed to Tauri
+# without editing the manifests. Override: make installer APP_VERSION=0.3.0
+APP_VERSION ?= $(shell git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null | sed 's/^v//')
+VERSION_ARG := $(if $(APP_VERSION),--config '{"version":"$(APP_VERSION)"}',)
+
 TAURI := npx tauri
 INSTALLERS := installers
 
@@ -27,7 +32,7 @@ INSTALLERS := installers
         fmt clean ci-status ci-watch ci-logs release-status release
 
 help: ## Show this help
-	@echo "Target: $(TARGET)"
+	@echo "Target: $(TARGET), version: $(APP_VERSION)"
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | \
 	  awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
 
@@ -48,10 +53,10 @@ setup: deps rclone ## Everything needed to build and run
 # ---------------------------------------------------------------- build
 
 dev: setup ## Run the app in dev mode (hot reload)
-	$(TAURI) dev
+	$(TAURI) dev $(VERSION_ARG)
 
 build: setup ## Release build of the app for the local platform, no installer
-	$(TAURI) build --target $(TARGET) --no-bundle
+	$(TAURI) build --target $(TARGET) --no-bundle $(VERSION_ARG)
 	@echo "Binary in src-tauri/target/$(TARGET)/release/"
 
 installer: setup ## Installers for the local platform, copied to installers/ (macOS: .dmg, Windows: .exe + .msi)
@@ -59,8 +64,8 @@ installer: setup ## Installers for the local platform, copied to installers/ (ma
 	rm -rf $(BUNDLE)
 	@# A mounted "Obsidian Manager" volume (a previous .dmg) makes the dmg step fail with "Resource busy".
 	@if [ -d "/Volumes/Obsidian Manager" ]; then hdiutil detach "/Volumes/Obsidian Manager" -force -quiet || true; fi
-	$(TAURI) build --target $(TARGET) --bundles $(BUNDLES)
-	@mkdir -p $(INSTALLERS)
+	$(TAURI) build --target $(TARGET) --bundles $(BUNDLES) $(VERSION_ARG)
+	@rm -rf $(INSTALLERS) && mkdir -p $(INSTALLERS)
 	@find $(BUNDLE) -maxdepth 2 -type f \( -name '*.dmg' -o -name '*.exe' -o -name '*.msi' \) -exec cp {} $(INSTALLERS)/ \;
 	@echo "Installers in $(INSTALLERS)/:"; ls -1 $(INSTALLERS)
 

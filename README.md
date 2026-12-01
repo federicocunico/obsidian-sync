@@ -234,7 +234,7 @@ Prerequisites: [Rust](https://rustup.rs) (stable, ≥ 1.85), Node.js 22, and the
 
 The `Makefile` wraps the steps below (`make help` lists them): `make dev`, `make build` (app
 for this machine, no installer), `make installer` (`.dmg` on macOS, `.exe`/`.msi` on Windows,
-copied to `installers/`, git-ignored), `make check` (the CI checks), and for GitHub
+copied to `installers/`, git-ignored; local builds take the version of the latest `v*` tag), `make check` (the CI checks), and for GitHub
 `make ci-status`, `make ci-watch`, `make ci-logs`, `make release-status` and
 `make release VERSION=X.Y.Z`. On Windows run `make` from Git Bash.
 
