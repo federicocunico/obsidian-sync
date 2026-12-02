@@ -83,7 +83,7 @@
 - [ ] 4.1 Run `make check` locally, with the same steps as CI, and verify it exits 0. If memory
   runs short again, run the Rust and frontend halves separately (`make check-rust`,
   `make check-frontend`) and record that.
-- [ ] 4.2 Commit on `vault-library-improvements` and push. Open a PR to `main` with
+- [x] 4.2 Commit on `vault-library-improvements` and push. Open a PR to `main` with
   `gh pr create`, which starts CI on the branch. Verify: the PR exists and its checks have
   started.
 - [ ] 4.3 Wait for CI. Verify: the run's conclusion is success (`gh run view <id> --json
