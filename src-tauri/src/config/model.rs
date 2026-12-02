@@ -24,6 +24,9 @@ pub struct Config {
     pub vaults: Vec<Vault>,
     #[serde(default)]
     pub last_used_vault: Option<String>,
+    /// How the library is shown (library-organization spec).
+    #[serde(default)]
+    pub library: LibraryView,
 }
 
 impl Default for Config {
@@ -33,7 +36,124 @@ impl Default for Config {
             accounts: Vec::new(),
             vaults: Vec::new(),
             last_used_vault: None,
+            library: LibraryView::default(),
         }
+    }
+}
+
+/// Library layout, sort order and display-only groups (design D4).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryView {
+    #[serde(default)]
+    pub layout: Layout,
+    #[serde(default)]
+    pub sort: Sort,
+    /// In the order the user arranged them.
+    #[serde(default)]
+    pub groups: Vec<Group>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Layout {
+    #[default]
+    Grid,
+    List,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SortKey {
+    #[default]
+    Name,
+    Added,
+    LastSuccess,
+    Provider,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sort {
+    #[serde(default)]
+    pub key: SortKey,
+    #[serde(default)]
+    pub desc: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Group {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub collapsed: bool,
+}
+
+pub const MAX_GROUPS: usize = 50;
+pub const MAX_GROUP_NAME: usize = 40;
+
+impl LibraryView {
+    /// Validate a view sent by the UI: trimmed, unique (case-insensitive) names of 1–40
+    /// characters, unique non-empty ids, at most 50 groups. Returns the normalized view.
+    pub fn validated(mut self) -> Result<LibraryView, String> {
+        if self.groups.len() > MAX_GROUPS {
+            return Err(format!("At most {MAX_GROUPS} groups"));
+        }
+        let mut names = std::collections::HashSet::new();
+        let mut ids = std::collections::HashSet::new();
+        for g in &mut self.groups {
+            g.name = check_group_name(&g.name)?;
+            if g.id.trim().is_empty() || g.id.len() > 64 || !ids.insert(g.id.clone()) {
+                return Err("Invalid group".into());
+            }
+            if !names.insert(g.name.to_lowercase()) {
+                return Err("A group with this name already exists".into());
+            }
+        }
+        Ok(self)
+    }
+}
+
+pub fn check_group_name(name: &str) -> Result<String, String> {
+    let n = name.trim();
+    if n.is_empty() {
+        return Err("Enter a group name".into());
+    }
+    if n.chars().count() > MAX_GROUP_NAME {
+        return Err(format!(
+            "Group names are at most {MAX_GROUP_NAME} characters"
+        ));
+    }
+    Ok(n.to_string())
+}
+
+impl Config {
+    /// Apply a validated library view; vaults of removed groups become ungrouped.
+    pub fn set_library_view(&mut self, view: LibraryView) -> Result<(), String> {
+        let view = view.validated()?;
+        let ids: std::collections::HashSet<&str> =
+            view.groups.iter().map(|g| g.id.as_str()).collect();
+        for v in &mut self.vaults {
+            if v.group_id.as_deref().is_some_and(|g| !ids.contains(g)) {
+                v.group_id = None;
+            }
+        }
+        self.library = view;
+        Ok(())
+    }
+
+    /// Move a vault into a group (`None`: ungrouped).
+    pub fn set_vault_group(
+        &mut self,
+        vault_id: &str,
+        group_id: Option<&str>,
+    ) -> Result<(), String> {
+        if let Some(g) = group_id {
+            if !self.library.groups.iter().any(|x| x.id == g) {
+                return Err("Group not found".into());
+            }
+        }
+        let v = self.vault_mut(vault_id).ok_or("Vault not found")?;
+        v.group_id = group_id.map(String::from);
+        Ok(())
     }
 }
 
@@ -82,6 +202,12 @@ pub struct Vault {
     pub closed_interval_min: u32,
     #[serde(default)]
     pub extra_excludes: Vec<String>,
+    /// When the vault entered the library (RFC 3339); estimated for older vaults.
+    #[serde(default)]
+    pub added_at: Option<String>,
+    /// Display-only library group; an unknown id reads as ungrouped.
+    #[serde(default)]
+    pub group_id: Option<String>,
 }
 
 fn default_interval() -> u32 {
@@ -259,6 +385,13 @@ pub enum PauseReason {
     AuthError,
     ConfigError,
     BaselineChanged,
+    /// Being deleted: no sync may start (vault-deletion spec).
+    Deleting,
+    /// A deletion stopped half way; the vault stays paused until resumed or deleted again.
+    DeletionIncomplete,
+    /// A reason written by a newer version.
+    #[serde(other)]
+    Unknown,
 }
 
 /// `state.json`.
@@ -275,6 +408,9 @@ pub struct State {
     pub last_outcome: Option<crate::sync::classify::RunSummary>,
     #[serde(default)]
     pub consecutive_transient: u32,
+    /// End of the last successful run (RFC 3339).
+    #[serde(default)]
+    pub last_success_at: Option<String>,
 }
 
 impl Default for State {
@@ -286,11 +422,33 @@ impl Default for State {
             paused: None,
             last_outcome: None,
             consecutive_transient: 0,
+            last_success_at: None,
         }
     }
 }
 
 impl State {
+    /// Fill `last_success_at` from a successful `last_outcome` when missing. Returns whether it
+    /// changed.
+    pub fn backfill_last_success(&mut self) -> bool {
+        if self.last_success_at.is_some() {
+            return false;
+        }
+        let Some(s) = self
+            .last_outcome
+            .as_ref()
+            .filter(|s| s.outcome.is_success())
+        else {
+            return false;
+        };
+        let Ok(start) = chrono::DateTime::parse_from_rfc3339(&s.started_at) else {
+            return false;
+        };
+        let end = start + chrono::Duration::milliseconds(s.duration_ms as i64);
+        self.last_success_at = Some(end.with_timezone(&chrono::Utc).to_rfc3339());
+        true
+    }
+
     /// `initialized` only counts while the stored fingerprint matches the current one.
     pub fn is_initialized_for(&self, fingerprint: Option<&str>) -> bool {
         self.initialized
@@ -327,6 +485,100 @@ mod tests {
 
     fn fp(path: &str, prof: &str, t: &RemoteTarget, f: &str) -> String {
         baseline_fingerprint(path, prof, t, f)
+    }
+
+    fn group(id: &str, name: &str) -> Group {
+        Group {
+            id: id.into(),
+            name: name.into(),
+            collapsed: false,
+        }
+    }
+
+    #[test]
+    fn library_view_defaults_and_validation() {
+        let v = LibraryView::default();
+        assert_eq!(
+            (v.layout, v.sort.key, v.sort.desc),
+            (Layout::Grid, SortKey::Name, false)
+        );
+        // A config without the block reads with the defaults.
+        let c: Config = serde_json::from_str(r#"{"schema_version":2}"#).unwrap();
+        assert_eq!(c.library, LibraryView::default());
+
+        let ok = LibraryView {
+            groups: vec![group("a", "  Work "), group("b", "Home")],
+            ..Default::default()
+        }
+        .validated()
+        .unwrap();
+        assert_eq!(ok.groups[0].name, "Work");
+        let dup = LibraryView {
+            groups: vec![group("a", "Work"), group("b", "work")],
+            ..Default::default()
+        };
+        assert_eq!(
+            dup.validated().unwrap_err(),
+            "A group with this name already exists"
+        );
+        assert!(check_group_name("").is_err());
+        assert!(check_group_name(&"x".repeat(41)).is_err());
+        assert!(check_group_name(&"x".repeat(40)).is_ok());
+        let many = LibraryView {
+            groups: (0..51)
+                .map(|i| group(&i.to_string(), &format!("g{i}")))
+                .collect(),
+            ..Default::default()
+        };
+        assert!(many.validated().is_err());
+    }
+
+    #[test]
+    fn deleting_a_group_ungroups_its_vaults_and_unknown_ids_read_as_ungrouped() {
+        let mut c: Config = serde_json::from_str(
+            r#"{"schema_version":2,"vaults":[{"id":"v","name":"V","account_id":"a","remote_path":"O/V","local_path":"/v","group_id":"gone"}]}"#,
+        )
+        .unwrap();
+        // Unknown group id: the UI treats it as ungrouped; setting a view clears it.
+        c.set_library_view(LibraryView {
+            groups: vec![group("g", "Work")],
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(c.vault("v").unwrap().group_id, None);
+        c.set_vault_group("v", Some("g")).unwrap();
+        assert!(c.set_vault_group("v", Some("nope")).is_err());
+        c.set_library_view(LibraryView::default()).unwrap();
+        assert_eq!(c.vault("v").unwrap().group_id, None);
+    }
+
+    #[test]
+    fn new_fields_round_trip_and_unknown_pause_reasons_degrade() {
+        let mut c = Config::default();
+        c.library.layout = Layout::List;
+        let back: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert_eq!(back, c);
+        let s: State =
+            serde_json::from_str(r#"{"schema_version":1,"paused":"from_the_future"}"#).unwrap();
+        assert_eq!(s.paused, Some(PauseReason::Unknown));
+        let s: State =
+            serde_json::from_str(r#"{"schema_version":1,"paused":"deletion_incomplete"}"#).unwrap();
+        assert_eq!(s.paused, Some(PauseReason::DeletionIncomplete));
+    }
+
+    #[test]
+    fn last_success_backfilled_from_a_successful_outcome() {
+        let mut s: State = serde_json::from_str(
+            r#"{"schema_version":1,"last_outcome":{"id":"i","kind":"periodic","started_at":"2026-11-29T14:32:00Z","duration_ms":60000,"outcome":"Success","log_file":"r.log"}}"#,
+        )
+        .unwrap();
+        assert!(s.backfill_last_success());
+        assert!(s
+            .last_success_at
+            .as_deref()
+            .unwrap()
+            .starts_with("2026-11-29T14:33:00"));
+        assert!(!s.backfill_last_success());
     }
 
     #[test]
@@ -387,6 +639,8 @@ mod tests {
                 interval_min: 5,
                 closed_interval_min: 5,
                 extra_excludes: vec![],
+                added_at: None,
+                group_id: None,
             }],
             ..Config::default()
         }

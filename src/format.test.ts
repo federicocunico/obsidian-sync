@@ -1,20 +1,20 @@
 import { describe, expect, it } from "vitest";
 import {
-  attentionText, bytes, crumbs, duration, needsRecovery, openedVault, outcomeTone, parseExcludes, parseInterval,
+  attentionText, bytes, crumbs, deleteButton, dropGroupAt, duration, entryDate, needsRecovery, openedVault, outcomeTone, parseExcludes, parseInterval,
   parseRoute, progressFraction, providerLine, shortDate, summaryLine, vaultBadge,
 } from "./format";
 import type { CoordStatus, Profile, RemoteEntry, RunSummary, Vault, VaultStatus } from "./types";
 
 const vs = (id: string, extra: Partial<VaultStatus> = {}): VaultStatus => ({
   id, paused: null, last: null, initialized: true, consecutive_transient: 0, final_retry_pending: false,
-  queued: false, next_periodic_at: null, ...extra,
+  queued: false, next_periodic_at: null, last_success_at: null, ...extra,
 });
 const coord = (vaults: VaultStatus[], extra: Partial<CoordStatus> = {}): CoordStatus => ({
   running: null, running_vault: null, progress: null, obsidian_running: false, quitting: false, engine_error: null,
   vaults, ...extra,
 });
 const vault = (id: string, account = "acc", remote = `Obsidian/${id}`): Vault => ({
-  id, name: id, account_id: account, remote_path: remote, local_path: `/v/${id}`, interval_min: 5, closed_interval_min: 5, extra_excludes: [],
+  id, name: id, account_id: account, remote_path: remote, local_path: `/v/${id}`, interval_min: 5, closed_interval_min: 5, extra_excludes: [], added_at: null, group_id: null,
 });
 const run = (o: RunSummary["outcome"]): RunSummary => ({
   id: "i", kind: "periodic", started_at: "2026-11-29T14:32:00Z", duration_ms: 1, outcome: o, cause: null,
@@ -102,6 +102,22 @@ describe("format", () => {
     expect(shortDate(null, now)).toBe("");
     expect(shortDate("2026-10-03T10:00:00", now)).not.toMatch(/2026/);
     expect(shortDate("2025-10-03T10:00:00", now)).toMatch(/2025/);
+    for (const p of ["deleting", "deletion_incomplete", "unknown"] as const) {
+      expect(vaultBadge(coord([]), vs("a", { paused: p })).tone).toBe("error");
+      expect(attentionText(vs("a", { paused: p }))).toMatch(/^Sync paused: \S/);
+    }
+    const targets = [{ group: "g", left: 0, top: 0, right: 100, bottom: 40 }, { group: null, left: 0, top: 50, right: 100, bottom: 90 }];
+    expect(dropGroupAt(targets, 10, 10)).toEqual({ group: "g" });
+    expect(dropGroupAt(targets, 10, 60)).toEqual({ group: null });
+    expect(dropGroupAt(targets, 10, 45)).toBeUndefined();
+    expect(deleteButton("library", "", "Lavoro")).toEqual({ enabled: true, label: "Remove from library" });
+    expect(deleteButton("everywhere", "lavoro", "Lavoro").enabled).toBe(false);
+    expect(deleteButton("everywhere", "  Lavoro ", "Lavoro")).toEqual({ enabled: true, label: "Delete Lavoro everywhere" });
+    expect(deleteButton("local", "Lavoro", "Lavoro").label).toBe("Delete Lavoro from this computer");
+    expect(deleteButton("local", "", "Lavoro").enabled).toBe(false);
+    expect(entryDate({ is_dir: true, modified: null }, now)).toBe("—");
+    expect(entryDate({ is_dir: false, modified: null }, now)).toBe("");
+    expect(entryDate({ is_dir: true, modified: "2026-11-28T10:00:00Z" }, now)).not.toBe("—");
   });
 
   it("progress fraction prefers bytes, then files", () => {

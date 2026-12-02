@@ -45,6 +45,25 @@ pub struct ListContext {
     pub base: String,
 }
 
+/// What `DeleteRemote` purges.
+#[derive(Debug, Clone)]
+pub struct DeleteContext {
+    /// `p_<id>:<vault path>`.
+    pub remote: String,
+    /// Google Drive (trash forced on).
+    pub drive: bool,
+}
+
+/// May `vault_path` be purged on an account whose vault folder is `root_path`? Only a folder
+/// strictly inside the vault folder, never the vault folder itself.
+pub fn deletable_remote_path(root_path: &str, vault_path: &str) -> bool {
+    let root = root_path.trim_matches('/');
+    let p = vault_path.trim_matches('/');
+    !p.is_empty()
+        && !p.split('/').any(|s| s.is_empty() || s == "." || s == "..")
+        && (root.is_empty() || p.starts_with(&format!("{root}/")))
+}
+
 /// A token the app refreshes itself before a job (public PKCE clients, design D3).
 #[derive(Debug, Clone)]
 pub struct TokenRefresh {
@@ -61,6 +80,10 @@ pub trait ContextProvider: Send + Sync + 'static {
     }
     fn sync_context(&self, vault_id: &str) -> Result<SyncContext, Rejection>;
     fn list_context(&self, args: &ListArgs) -> Result<ListContext, Rejection>;
+    /// The vault's remote folder to purge, after the path guard (vault-deletion spec).
+    fn delete_context(&self, _vault_id: &str) -> Result<DeleteContext, Rejection> {
+        Err(Rejection::NotConfigured)
+    }
     fn validate_context(
         &self,
         args: &super::coordinator::ValidateArgs,
@@ -130,6 +153,10 @@ impl<E: Engine, P: ContextProvider> Executor for EngineExecutor<E, P> {
             },
             Job::List(a) => match self.provider.list_context(a) {
                 Ok(lctx) => JobResult::Listing(list_remote(&*self.engine, &lctx, ctx).await),
+                Err(r) => JobResult::Rejected(r),
+            },
+            Job::DeleteRemote(v) => match self.provider.delete_context(v) {
+                Ok(dctx) => JobResult::Deleted(purge_remote(&*self.engine, &dctx, ctx).await),
                 Err(r) => JobResult::Rejected(r),
             },
             Job::Sync(..) | Job::Resync(_) | Job::ForceDeletions(_) | Job::Preview { .. } => {
@@ -402,6 +429,31 @@ impl<E: Engine, P: ContextProvider> EngineExecutor<E, P> {
     }
 }
 
+/// Purge a vault's remote folder (10-minute deadline, cancellable). A folder that is already
+/// gone counts as deleted.
+async fn purge_remote<E: Engine>(
+    engine: &E,
+    dctx: &DeleteContext,
+    ctx: ExecCtx,
+) -> Result<(), MatchedCause> {
+    let out = engine
+        .run(RunSpec {
+            deadline: Some(std::time::Duration::from_secs(600)),
+            cancel: Some(ctx.cancel),
+            ..RunSpec::new(args::purge(&dctx.remote, dctx.drive))
+        })
+        .await;
+    if out.term() == Termination::Exited(0) {
+        return Ok(());
+    }
+    let cause = crate::rclone::errors::match_lines(out.acc.errors.iter().map(String::as_str))
+        .unwrap_or_else(|| crate::rclone::errors::unrecognised(&out.acc.errors.join("\n")));
+    if cause.rule_id == "config_not_found" {
+        return Ok(());
+    }
+    Err(cause)
+}
+
 /// List one remote folder two levels deep and mark the sub-folders that are Obsidian vaults
 /// (they contain `.obsidian/`) (vault-browser spec: vault detection).
 async fn list_remote<E: Engine>(
@@ -447,6 +499,19 @@ pub fn parse_listing(stdout: &str, base: &str) -> Option<Vec<RemoteEntry>> {
         .filter(|i| i.is_dir && i.name == ".obsidian")
         .filter_map(|i| i.path.rsplit_once('/').map(|(parent, _)| parent))
         .collect();
+    // Newest real time per first-level folder: its own and its listed children's (design D1).
+    let mut newest: std::collections::HashMap<&str, chrono::DateTime<chrono::Utc>> =
+        std::collections::HashMap::new();
+    for i in &items {
+        let Some(t) = real_time(i.mod_time.as_deref()) else {
+            continue;
+        };
+        let top = i.path.split('/').next().unwrap_or(&i.path);
+        let e = newest.entry(top).or_insert(t);
+        if t > *e {
+            *e = t;
+        }
+    }
     let base = base.trim_matches('/');
     let mut entries: Vec<RemoteEntry> = items
         .iter()
@@ -461,7 +526,11 @@ pub fn parse_listing(stdout: &str, base: &str) -> Option<Vec<RemoteEntry>> {
             is_dir: i.is_dir,
             is_vault: i.is_dir && vaults.contains(i.path.as_str()),
             size: (!i.is_dir && i.size >= 0).then_some(i.size as u64),
-            modified: i.mod_time.clone(),
+            modified: if i.is_dir {
+                newest.get(i.path.as_str()).map(|t| t.to_rfc3339())
+            } else {
+                real_time(i.mod_time.as_deref()).and(i.mod_time.clone())
+            },
         })
         .collect();
     entries.sort_by(|a, b| {
@@ -470,6 +539,16 @@ pub fn parse_listing(stdout: &str, base: &str) -> Option<Vec<RemoteEntry>> {
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
     Some(entries)
+}
+
+/// A listing time, or `None` when missing, unparsable, or rclone's placeholder for backends
+/// without folder times (1 January 2000 00:00 UTC or earlier).
+fn real_time(t: Option<&str>) -> Option<chrono::DateTime<chrono::Utc>> {
+    let t = chrono::DateTime::parse_from_rfc3339(t?)
+        .ok()?
+        .with_timezone(&chrono::Utc);
+    let placeholder = chrono::DateTime::parse_from_rfc3339("2000-01-01T00:00:00Z").ok()?;
+    (t > placeholder).then_some(t)
 }
 
 /// Delete `*.lck` files in the bisync workdir. Must run under the engine lock.
@@ -515,5 +594,47 @@ mod tests {
         assert_eq!(e[2].size, Some(42));
         assert_eq!(e[0].size, None);
         assert!(parse_listing("not json", "").is_none());
+    }
+
+    #[test]
+    fn only_folders_inside_the_vault_folder_are_deletable() {
+        assert!(deletable_remote_path("Obsidian", "Obsidian/Lavoro"));
+        assert!(deletable_remote_path("/Obsidian/", "Obsidian/Sub/Lavoro"));
+        assert!(!deletable_remote_path("Obsidian", "Obsidian"));
+        assert!(!deletable_remote_path("Obsidian", ""));
+        assert!(!deletable_remote_path("Obsidian", "Other/Lavoro"));
+        assert!(!deletable_remote_path("Obsidian", "ObsidianX/Lavoro"));
+        assert!(!deletable_remote_path("Obsidian", "Obsidian/../Lavoro"));
+        // Drive service account: the root is a folder ID, the path is relative to it.
+        assert!(deletable_remote_path("", "Lavoro"));
+        assert!(!deletable_remote_path("", ""));
+        assert_eq!(
+            args::purge("p_a:Obsidian/L", true)[..3],
+            ["purge", "p_a:Obsidian/L", "--drive-use-trash=true"]
+        );
+        assert!(!args::purge("p_a:Obsidian/L", false)
+            .iter()
+            .any(|a| a.contains("trash")));
+    }
+
+    #[test]
+    fn folder_times_come_from_contents_and_placeholders_are_unknown() {
+        let out = r#"[
+          {"Path":"Lavoro","Name":"Lavoro","Size":-1,"ModTime":"2000-01-01T00:00:00Z","IsDir":true},
+          {"Path":"Lavoro/.obsidian","Name":".obsidian","Size":-1,"ModTime":"2000-01-01T00:00:00Z","IsDir":true},
+          {"Path":"Lavoro/Inbox.md","Name":"Inbox.md","Size":3,"ModTime":"2026-11-28T10:00:00Z","IsDir":false},
+          {"Path":"Lavoro/Old.md","Name":"Old.md","Size":3,"ModTime":"2026-01-02T10:00:00Z","IsDir":false},
+          {"Path":"Vuota","Name":"Vuota","Size":-1,"ModTime":"2000-01-01T00:00:00Z","IsDir":true},
+          {"Path":"Drive","Name":"Drive","Size":-1,"ModTime":"2026-12-01T09:00:00Z","IsDir":true},
+          {"Path":"Drive/a.md","Name":"a.md","Size":1,"ModTime":"2026-05-01T09:00:00Z","IsDir":false},
+          {"Path":"x.md","Name":"x.md","Size":1,"ModTime":"2026-03-03T03:03:03Z","IsDir":false}
+        ]"#;
+        let e = parse_listing(out, "").unwrap();
+        let get = |n: &str| e.iter().find(|x| x.name == n).unwrap().modified.clone();
+        let day = |m: Option<String>| m.map(|s| s[..10].to_string());
+        assert_eq!(day(get("Lavoro")).as_deref(), Some("2026-11-28"));
+        assert_eq!(get("Vuota"), None);
+        assert_eq!(day(get("Drive")).as_deref(), Some("2026-12-01"));
+        assert_eq!(get("x.md").as_deref(), Some("2026-03-03T03:03:03Z"));
     }
 }

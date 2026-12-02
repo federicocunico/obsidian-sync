@@ -104,9 +104,11 @@ uninstall Obsidian GDrive Launcher.
 - **Large files:** any size up to the provider's limit — Dropbox 2 TB, OneDrive 250 GB, Google
   Drive 5 TB, MEGA no limit. A file over the limit is skipped and listed in the vault's
   warnings; the rest of the vault syncs normally.
-- **Monitoring is per application, not per vault.** Obsidian Manager watches whether the Obsidian
-  app runs. While it does, every vault syncs on its own interval; when it quits, every vault gets
-  a final sync.
+- **Final syncs follow what Obsidian had open.** Obsidian Manager checks every 2 seconds whether
+  the Obsidian app runs, and reads which vaults it has open from `obsidian.json`. While it runs,
+  every vault syncs on its own interval. Closing one vault's window gives that vault a final sync
+  (when Obsidian records the close); quitting Obsidian gives a final sync, within a few seconds,
+  to the vaults that were open in that session (to every vault when the open ones are unknown).
 - **Quit** from the tray: if Obsidian is open, final syncs run first; a running sync gets up to
   60 seconds to finish ("Finishing sync…").
 - **Filenames:** names with `: * ? " < > |`, trailing dots or spaces, Windows reserved names

@@ -1,5 +1,5 @@
 // Pure presentation helpers (unit-tested with Vitest).
-import type { Boot, CoordStatus, Outcome, PauseReason, Profile, Progress, RemoteEntry, StepStatus, Vault, VaultStatus } from "./types";
+import type { Boot, CoordStatus, DeleteScope, Outcome, PauseReason, Profile, Progress, RemoteEntry, StepStatus, Vault, VaultStatus } from "./types";
 import { S } from "./strings";
 
 export function bytes(n: number | null | undefined): string {
@@ -40,6 +40,29 @@ export function shortDate(iso: string | null, now = new Date()): string {
   if (isNaN(d.getTime())) return "";
   if (d.toDateString() === now.toDateString()) return `Today ${localTime(iso)}`;
   return d.toLocaleDateString([], { day: "numeric", month: "short", year: d.getFullYear() === now.getFullYear() ? undefined : "numeric" });
+}
+
+/** Group header under the pointer while dragging a vault (`null`: ungrouped section). */
+export function dropGroupAt(
+  targets: { group: string | null; left: number; top: number; right: number; bottom: number }[], x: number, y: number,
+): { group: string | null } | undefined {
+  const t = targets.find((r) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom);
+  return t ? { group: t.group } : undefined;
+}
+
+/** Delete dialog's main button: file scopes need the exact (trimmed, case-sensitive) name. */
+export function deleteButton(scope: DeleteScope, typed: string, name: string): { enabled: boolean; label: string } {
+  if (scope === "library") return { enabled: true, label: "Remove from library" };
+  return {
+    enabled: typed.trim() === name,
+    label: scope === "local" ? `Delete ${name} from this computer` : `Delete ${name} everywhere`,
+  };
+}
+
+/** Modification-time cell of the browser: a dash for a folder whose time is unknown. */
+export function entryDate(e: { is_dir: boolean; modified: string | null }, now = new Date()): string {
+  const s = shortDate(e.modified, now);
+  return s || (e.is_dir ? "—" : "");
 }
 
 export const outcomeLabel: Record<Outcome, string> = S.outcomes;

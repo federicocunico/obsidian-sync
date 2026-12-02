@@ -3,7 +3,7 @@
 // opened vaults as drop targets.
 import { api, errText } from "../api";
 import { banner, button, clear, h, icon } from "../dom";
-import { bytes, crumbs, openedVault, shortDate } from "../format";
+import { bytes, crumbs, entryDate, openedVault } from "../format";
 import type { View } from "../main";
 import { accountById, ctx, go } from "../state";
 import { S } from "../strings";
@@ -75,7 +75,7 @@ export function browserView(root: HTMLElement, params: URLSearchParams): View {
     return h("div", { class: "trow", role: "row", "data-drop-vault": opened?.id },
       nameCell,
       h("span", { class: "cell", role: "cell" }, e.is_dir ? "" : bytes(e.size)),
-      h("span", { class: "cell", role: "cell" }, shortDate(e.modified)),
+      h("span", { class: "cell", role: "cell" }, entryDate(e)),
       h("span", { class: "cell", role: "cell" }, action));
   }
 

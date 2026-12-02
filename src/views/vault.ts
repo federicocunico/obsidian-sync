@@ -7,6 +7,8 @@ import type { View } from "../main";
 import { accountById, ctx, go, vaultById } from "../state";
 import { S } from "../strings";
 import type { PreviewDto, Vault } from "../types";
+import { deleteVaultDialog } from "./deletedialog";
+import type { Dialog } from "./opendialog";
 
 export function vaultView(root: HTMLElement, params: URLSearchParams): View {
   const id = params.get("vault") ?? "";
@@ -17,6 +19,7 @@ export function vaultView(root: HTMLElement, params: URLSearchParams): View {
   let formError: string | null = null;
   // Form state survives re-renders from status events.
   let form: { interval: string; closed: string; excludes: string; local: string } | null = null;
+  let dialog: Dialog | null = null;
 
   async function act(f: () => Promise<void>) {
     busy = true;
@@ -113,6 +116,16 @@ export function vaultView(root: HTMLElement, params: URLSearchParams): View {
           paused === "baseline_changed" ? "The local folder or the excluded files changed. Preview a resync to continue syncing this vault." : last?.cause?.cause ?? S.pause.needs_resync),
         ...resyncFlow(v, "Preview resync"), viewLog);
     }
+    if (paused === "deletion_incomplete" || paused === "deleting" || paused === "unknown") {
+      return h("section", { class: "recovery" },
+        ...head(paused === "unknown" ? "Sync paused" : "Deletion not finished",
+          paused === "unknown"
+            ? "A newer version of Obsidian Manager paused this vault."
+            : "Deleting this vault stopped half way, so its syncing is paused. Retry the deletion, or resume syncing to keep the vault."),
+        h("div", { class: "row" },
+          button("Retry deletion…", () => openDelete(v), "danger-solid", busy),
+          button("Resume syncing", () => act(async () => { await api.resumeVault(v.id); }), "", busy)));
+    }
     return h("section", { class: "recovery" },
       ...head(outcomeLabel[last?.outcome ?? "ConfigError"], last?.cause?.cause ?? (paused ? S.pause[paused] : "")),
       last?.cause?.fixes.length ? h("ul", {}, last.cause.fixes.map((f) => h("li", {}, f))) : null,
@@ -146,14 +159,7 @@ export function vaultView(root: HTMLElement, params: URLSearchParams): View {
         })),
       formError ? h("p", { class: "field-error small" }, formError) : null,
       h("div", { class: "row between divider" },
-        button("Remove from library", () => {
-          if (confirm(`Remove “${v.name}” from the library? Files stay on this computer and on ${provider}.`)) {
-            void act(async () => {
-              await api.removeVault(v.id);
-              go("#/library");
-            });
-          }
-        }, "danger-link", busy),
+        button("Delete vault…", () => openDelete(v), "danger-link", busy),
         button("Save", () => {
           const iv = parseInterval(f.interval);
           const cv = parseInterval(f.closed);
@@ -218,13 +224,23 @@ export function vaultView(root: HTMLElement, params: URLSearchParams): View {
       h("div", { class: "two-col" }, recovery(v), lastRun(v), settings(v)));
   }
 
+  function openDelete(v: Vault) {
+    dialog = deleteVaultDialog(v, (deleted) => {
+      dialog = null;
+      if (deleted) go("#/library");
+      else render();
+    });
+  }
+
   render();
   // Status events must not steal focus from a field being edited.
   return {
     update: () => {
+      dialog?.update();
       const a = document.activeElement;
       if (a && root.contains(a) && (a.tagName === "INPUT" || a.tagName === "TEXTAREA")) return;
       render();
     },
+    dispose: () => dialog?.close(),
   };
 }

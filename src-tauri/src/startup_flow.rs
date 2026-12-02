@@ -106,18 +106,53 @@ pub fn start_coordinator(app: &AppHandle, core: &Arc<AppCore>) {
     let core2 = core.clone();
     monitor::spawn(
         monitor::SysinfoSource::default(),
+        crate::obsidian::registry::FileRegistry::new(),
         monitor::POLL,
         move |t, running| {
             handle.set_obsidian_running(running);
-            if t == monitor::Transition::Closed {
-                // Final sync of every vault, last used first; paused ones are rejected.
-                log::info!("Obsidian closed: running final syncs");
-                for id in AppCore::vault_order(&core2.config()) {
-                    handle.submit(Job::Sync(id, SyncKind::Final));
+            let ids = finals_for(&t, &core2.config());
+            match &t {
+                monitor::Transition::Closed { .. } => {
+                    log::info!("Obsidian closed: final syncs for {ids:?}")
                 }
+                monitor::Transition::VaultClosed(p) if !ids.is_empty() => {
+                    log::info!("vault closed in Obsidian ({p}): final sync for {ids:?}")
+                }
+                _ => {}
+            }
+            // Paused vaults are rejected by the coordinator.
+            for id in ids {
+                handle.submit(Job::Sync(id, SyncKind::Final));
             }
         },
     );
+}
+
+/// Vaults that get a final sync for a monitor transition, last used first (obsidian-launcher
+/// spec: final sync on exit and when a vault window closes).
+pub fn finals_for(t: &monitor::Transition, cfg: &crate::config::Config) -> Vec<String> {
+    use crate::obsidian::registry::{same, CASE_INSENSITIVE};
+    let matches = |id: &str, paths: &[String]| {
+        cfg.vault(id).is_some_and(|v| {
+            paths
+                .iter()
+                .any(|p| same(p, &v.local_path, CASE_INSENSITIVE))
+        })
+    };
+    let order = AppCore::vault_order(cfg);
+    match t {
+        monitor::Transition::Started => vec![],
+        monitor::Transition::VaultClosed(p) => {
+            let one = [p.clone()];
+            order.into_iter().filter(|id| matches(id, &one)).collect()
+        }
+        // Open set unknown: every vault, as before.
+        monitor::Transition::Closed { session_open } if session_open.is_empty() => order,
+        monitor::Transition::Closed { session_open } => order
+            .into_iter()
+            .filter(|id| matches(id, session_open))
+            .collect(),
+    }
 }
 
 fn on_coord_event(app: &AppHandle, ev: CoordEvent) {
@@ -229,7 +264,18 @@ pub async fn boot(app: AppHandle, core: Arc<AppCore>) {
         log::error!("{e}");
     }
     let import_notice = import_legacy(&core);
-    let loaded = store::load_config(&core.paths).unwrap_or(Loaded::Missing);
+    let mut loaded = store::load_config(&core.paths).unwrap_or(Loaded::Missing);
+    if let Loaded::Ok(c) = &mut loaded {
+        // Dates added before this version: estimate once, then persist with the rest below.
+        crate::library::backfill_added_at(c, |id| core.paths.vault_dir(id));
+        for v in &c.vaults {
+            if let Ok(mut st) = store::load_vault_state(&core.paths, &v.id) {
+                if st.backfill_last_success() {
+                    let _ = store::save_vault_state(&core.paths, &v.id, &st);
+                }
+            }
+        }
+    }
     if let Loaded::Ok(c) = &loaded {
         // Regenerate the filters files and rclone.conf from config.json (keeping stored
         // secrets), so a deleted or outdated generated file never breaks a run.
@@ -448,4 +494,45 @@ pub async fn quit(app: AppHandle) {
     }
     log::info!("exiting");
     app.exit(0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::obsidian::monitor::Transition;
+
+    fn cfg() -> crate::config::Config {
+        serde_json::from_str(
+            r#"{"schema_version":2,"last_used_vault":"p","vaults":[
+              {"id":"l","name":"Lavoro","account_id":"a","remote_path":"O/L","local_path":"C:\\Docs\\Lavoro"},
+              {"id":"p","name":"Personale","account_id":"a","remote_path":"O/P","local_path":"C:\\Docs\\Personale"},
+              {"id":"x","name":"Archivio","account_id":"a","remote_path":"O/X","local_path":"C:\\Docs\\Archivio"}]}"#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn finals_only_for_open_vaults_with_fallback_to_all() {
+        let c = cfg();
+        let closed = |p: &[&str]| Transition::Closed {
+            session_open: p.iter().map(|s| s.to_string()).collect(),
+        };
+        assert_eq!(finals_for(&closed(&[r"C:\Docs\Lavoro"]), &c), vec!["l"]);
+        assert_eq!(finals_for(&closed(&[]), &c), vec!["p", "l", "x"]);
+        assert_eq!(
+            finals_for(&closed(&[r"C:\Docs\Lavoro", r"C:\Docs\Personale"]), &c),
+            vec!["p", "l"]
+        );
+        assert!(finals_for(&Transition::Started, &c).is_empty());
+    }
+
+    #[test]
+    fn vault_window_close_syncs_only_library_vaults() {
+        let c = cfg();
+        assert_eq!(
+            finals_for(&Transition::VaultClosed(r"C:\Docs\Personale".into()), &c),
+            vec!["p"]
+        );
+        assert!(finals_for(&Transition::VaultClosed(r"C:\Docs\Scratch".into()), &c).is_empty());
+    }
 }

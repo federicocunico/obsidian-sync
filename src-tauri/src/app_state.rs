@@ -13,7 +13,7 @@ use crate::rclone::args;
 use crate::rclone::runner::{CancelHandle, Engine, RcloneRunner};
 use crate::startup::BootDecision;
 use crate::sync::coordinator::{CoordinatorHandle, Job, ListArgs, Rejection, ValidateArgs};
-use crate::sync::engine::{ContextProvider, ListContext, SyncContext, TokenRefresh};
+use crate::sync::engine::{ContextProvider, DeleteContext, ListContext, SyncContext, TokenRefresh};
 use crate::sync::runs::RunLog;
 
 /// Where the launcher currently is in its startup flow (shown by the status window).
@@ -52,6 +52,8 @@ pub struct AppCore {
     /// Tests and debug end-to-end runs only (`OM_E2E_REMOTE_ROOT`): accounts become aliases
     /// onto this local folder instead of real cloud remotes.
     pub test_remote_root: Option<std::path::PathBuf>,
+    /// Vaults whose deletion the user cancelled while it waited for a sync to end.
+    pub delete_cancelled: Mutex<std::collections::HashSet<String>>,
 }
 
 impl AppCore {
@@ -67,6 +69,7 @@ impl AppCore {
             oauth: Mutex::new(None),
             update_available: Mutex::new(None),
             pending_route: Mutex::new(None),
+            delete_cancelled: Mutex::new(Default::default()),
             test_remote_root: if cfg!(debug_assertions) {
                 std::env::var_os("OM_E2E_REMOTE_ROOT").map(Into::into)
             } else {
@@ -334,6 +337,25 @@ impl ContextProvider for AppCore {
         })
     }
 
+    fn delete_context(&self, vault_id: &str) -> Result<DeleteContext, Rejection> {
+        let cfg = self.config.read().unwrap();
+        let v = cfg.vault(vault_id).ok_or(Rejection::NotConfigured)?;
+        let acc = cfg.account(&v.account_id).ok_or(Rejection::NotConfigured)?;
+        // A Drive service account's root is a folder ID: its path part may be empty, and the
+        // vault path is then relative to that folder.
+        if !crate::sync::engine::deletable_remote_path(&acc.root.path, &v.remote_path) {
+            log::error!(
+                "refusing to delete {}: outside the vault folder",
+                v.remote_path
+            );
+            return Err(Rejection::NotConfigured);
+        }
+        Ok(DeleteContext {
+            remote: remote_string(&v.account_id, &v.remote_path),
+            drive: acc.kind.rclone_backend() == "drive",
+        })
+    }
+
     fn list_context(&self, a: &ListArgs) -> Result<ListContext, Rejection> {
         let cfg = self.config.read().unwrap();
         cfg.account(&a.account_id).ok_or(Rejection::NotConfigured)?;
@@ -366,5 +388,79 @@ impl ContextProvider for AppCore {
             vault: None,
             profile: p,
         })
+    }
+}
+
+/// The real deletion steps (vault-deletion spec, design D2).
+impl crate::deletion::DeleteOps for AppCore {
+    fn obsidian(&self, local_path: &str) -> crate::deletion::ObsidianGate {
+        use crate::deletion::ObsidianGate::*;
+        if !crate::obsidian::monitor::obsidian_running_now() {
+            return NotRunning;
+        }
+        let json = crate::obsidian::registry::registry_path()
+            .and_then(|f| std::fs::read_to_string(f).ok());
+        match json.and_then(|j| crate::obsidian::registry::is_open_in(&j, local_path)) {
+            Some(true) => RunningVaultOpen,
+            Some(false) => RunningVaultClosed,
+            None => RunningUnknown,
+        }
+    }
+    fn account_root(&self, account_id: &str) -> Option<String> {
+        self.config()
+            .account(account_id)
+            .map(|a| a.root.path.clone())
+    }
+    async fn retire(&self, vault_id: &str) -> bool {
+        self.delete_cancelled.lock().unwrap().remove(vault_id);
+        match self.coord.get() {
+            Some(c) => c.retire(vault_id).await,
+            None => false,
+        }
+    }
+    fn cancelled(&self, vault_id: &str) -> bool {
+        self.delete_cancelled.lock().unwrap().remove(vault_id)
+    }
+    fn unretire(&self, vault_id: &str) {
+        if let Some(c) = self.coord.get() {
+            c.unretire(vault_id);
+        }
+    }
+    async fn delete_remote(&self, vault_id: &str) -> Result<(), String> {
+        match self
+            .coord()
+            .request(Job::DeleteRemote(vault_id.to_string()))
+            .await
+        {
+            crate::sync::coordinator::JobResult::Deleted(Ok(())) => Ok(()),
+            crate::sync::coordinator::JobResult::Deleted(Err(c)) => Err(c.cause),
+            crate::sync::coordinator::JobResult::Rejected(r) => {
+                Err(crate::commands::rejection_text(&r))
+            }
+            other => Err(format!("unexpected result {other:?}")),
+        }
+    }
+    fn trash_local(&self, path: &str) -> Result<(), String> {
+        library::trash_local(std::path::Path::new(path))
+    }
+    fn local_exists(&self, path: &str) -> bool {
+        std::path::Path::new(path).exists()
+    }
+    async fn remove_from_library(&self, vault_id: &str) -> Result<(), String> {
+        self.remove_vault(vault_id).await
+    }
+    fn mark_incomplete(&self, vault_id: &str) {
+        if let Some(c) = self.coord.get() {
+            c.set_paused(vault_id, Some(config::PauseReason::DeletionIncomplete));
+        }
+    }
+    fn unregister(&self, local_path: &str) {
+        if let Some(f) = crate::obsidian::registry::registry_path() {
+            if f.exists() {
+                if let Err(e) = crate::obsidian::registry::unregister_at(&f, local_path) {
+                    log::warn!("could not unregister the deleted vault from Obsidian: {e}");
+                }
+            }
+        }
     }
 }

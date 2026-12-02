@@ -172,9 +172,113 @@ pub fn add_vault(
         interval_min: DEFAULT_INTERVAL_MIN,
         closed_interval_min: crate::config::DEFAULT_CLOSED_INTERVAL_MIN,
         extra_excludes: vec![],
+        added_at: Some(chrono::Utc::now().to_rfc3339()),
+        group_id: None,
     };
     cfg.vaults.push(vault.clone());
     Ok(vault)
+}
+
+/// Why `path` must never be moved to the trash as a vault folder, if it must not: a drive
+/// root, the home folder or one of its ancestors, Documents or Desktop (vault-deletion spec:
+/// safety gates).
+pub fn protected_reason(path: &Path, home: Option<&Path>) -> Option<String> {
+    let norm = |p: &Path| {
+        let s = p.to_string_lossy().replace('\\', "/");
+        let s = s.trim_end_matches('/').to_string();
+        if crate::obsidian::registry::CASE_INSENSITIVE {
+            s.to_lowercase()
+        } else {
+            s
+        }
+    };
+    if !path.is_absolute() {
+        return Some("The vault folder path is not absolute".into());
+    }
+    if path.parent().is_none() {
+        return Some("A drive root cannot be deleted".into());
+    }
+    if let Some(h) = home {
+        let p = norm(path);
+        let hs = norm(h);
+        let inside_or_home = hs == p || hs.starts_with(&format!("{p}/"));
+        if inside_or_home {
+            return Some("Your home folder cannot be deleted".into());
+        }
+        for special in ["Documents", "Desktop"] {
+            if p == norm(&h.join(special)) {
+                return Some(format!("The {special} folder cannot be deleted"));
+            }
+        }
+    }
+    None
+}
+
+/// The current user's home folder.
+pub fn home_dir() -> Option<PathBuf> {
+    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)
+}
+
+/// Windows moves files to the Recycle Bin only on fixed drives; elsewhere the shell deletes
+/// them for good, so only fixed drives are allowed (design D2).
+#[cfg(windows)]
+fn on_fixed_drive(path: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetDriveTypeW(root: *const u16) -> u32;
+    }
+    const DRIVE_FIXED: u32 = 3;
+    let Some(std::path::Component::Prefix(prefix)) = path.components().next() else {
+        return false;
+    };
+    let mut root: Vec<u16> = prefix.as_os_str().encode_wide().collect();
+    root.extend("\\".encode_utf16());
+    root.push(0);
+    // SAFETY: `root` is a NUL-terminated UTF-16 string that outlives the call.
+    unsafe { GetDriveTypeW(root.as_ptr()) == DRIVE_FIXED }
+}
+
+/// Move a vault's local folder to the system trash, or refuse with the reason. Never deletes
+/// permanently.
+pub fn trash_local(path: &Path) -> Result<(), String> {
+    if let Some(r) = protected_reason(path, home_dir().as_deref()) {
+        return Err(r);
+    }
+    if !path.is_dir() {
+        return Err(format!("{} is not a folder", path.display()));
+    }
+    #[cfg(windows)]
+    if !on_fixed_drive(path) {
+        return Err(
+            "This folder is on a drive without a Recycle Bin, so it was not deleted. Delete it yourself if you are sure."
+                .into(),
+        );
+    }
+    trash::delete(path).map_err(|e| {
+        let bin = if cfg!(windows) {
+            "Recycle Bin"
+        } else {
+            "Trash"
+        };
+        format!("The folder could not be moved to the {bin}, so it was not deleted: {e}")
+    })
+}
+
+/// Give vaults added before `added_at` existed the best estimate: when their state folder was
+/// created (else last modified). Returns whether anything changed (design D5).
+pub fn backfill_added_at(cfg: &mut Config, vault_dir: impl Fn(&str) -> PathBuf) -> bool {
+    let mut changed = false;
+    for v in cfg.vaults.iter_mut().filter(|v| v.added_at.is_none()) {
+        let Ok(meta) = std::fs::metadata(vault_dir(&v.id)) else {
+            continue;
+        };
+        if let Ok(t) = meta.created().or_else(|_| meta.modified()) {
+            v.added_at = Some(chrono::DateTime::<chrono::Utc>::from(t).to_rfc3339());
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// Forget a vault (no file is deleted anywhere).
@@ -320,6 +424,106 @@ mod tests {
             will_create: true,
             warning: None,
         }
+    }
+
+    #[test]
+    fn added_at_set_on_add_and_backfilled_for_old_vaults() {
+        let d = tempfile::tempdir().unwrap();
+        let mut cfg = cfg_with_account();
+        let v = add_vault(
+            &mut cfg,
+            "a",
+            "Obsidian/Nuovo",
+            "Nuovo",
+            &local(&d.path().join("n")),
+        )
+        .unwrap();
+        assert!(v.added_at.is_some());
+        // An old vault: no date, but a state folder on disk.
+        let mut old = v.clone();
+        old.id = "old".into();
+        old.added_at = None;
+        old.remote_path = "Obsidian/Old".into();
+        cfg.vaults.push(old);
+        std::fs::create_dir_all(d.path().join("old")).unwrap();
+        let dir = d.path().to_path_buf();
+        assert!(backfill_added_at(&mut cfg, |id| dir.join(id)));
+        assert!(cfg.vault("old").unwrap().added_at.is_some());
+        // Nothing left to fill.
+        assert!(!backfill_added_at(&mut cfg, |id| dir.join(id)));
+    }
+
+    #[test]
+    fn protected_paths_are_refused() {
+        let (home, root, other) = if cfg!(windows) {
+            (
+                PathBuf::from(r"C:\Users\me"),
+                PathBuf::from(r"C:\"),
+                PathBuf::from(r"C:\Users\me\Documents\Obsidian\Lavoro"),
+            )
+        } else {
+            (
+                PathBuf::from("/Users/me"),
+                PathBuf::from("/"),
+                PathBuf::from("/Users/me/Documents/Obsidian/Lavoro"),
+            )
+        };
+        let h = Some(home.as_path());
+        assert!(protected_reason(&root, h).unwrap().contains("drive root"));
+        assert!(protected_reason(&home, h).unwrap().contains("home"));
+        assert!(protected_reason(home.parent().unwrap(), h)
+            .unwrap()
+            .contains("home"));
+        assert!(protected_reason(&home.join("Documents"), h)
+            .unwrap()
+            .contains("Documents"));
+        assert!(protected_reason(&home.join("Desktop"), h)
+            .unwrap()
+            .contains("Desktop"));
+        assert!(protected_reason(Path::new("relative"), h).is_some());
+        assert_eq!(protected_reason(&other, h), None);
+        if cfg!(windows) {
+            assert!(protected_reason(Path::new(r"c:\users\ME\documents"), h).is_some());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn trash_local_moves_a_temp_folder_away() {
+        let base = home_dir()
+            .unwrap()
+            .join("AppData")
+            .join("Local")
+            .join("Temp");
+        let d = tempfile::tempdir_in(&base).unwrap();
+        let v = d.path().join("om-trash-test");
+        std::fs::create_dir_all(v.join(".obsidian")).unwrap();
+        std::fs::write(v.join("note.md"), "x").unwrap();
+        trash_local(&v).unwrap();
+        assert!(!v.exists());
+        assert!(trash_local(&v).is_err(), "a missing folder is refused");
+    }
+
+    #[test]
+    fn remove_drops_group_membership() {
+        let d = tempfile::tempdir().unwrap();
+        let mut cfg = cfg_with_account();
+        let v = add_vault(&mut cfg, "a", "Obsidian/P", "Personale", &local(d.path())).unwrap();
+        cfg.set_library_view(crate::config::LibraryView {
+            groups: vec![crate::config::Group {
+                id: "g".into(),
+                name: "Home".into(),
+                collapsed: false,
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+        cfg.set_vault_group(&v.id, Some("g")).unwrap();
+        remove_vault(&mut cfg, &v.id).unwrap();
+        assert!(cfg
+            .vaults
+            .iter()
+            .all(|x| x.group_id.as_deref() != Some("g")));
     }
 
     #[test]
