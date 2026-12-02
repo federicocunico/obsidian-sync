@@ -22,6 +22,9 @@ export const S = {
     auth_error: "login required",
     config_error: "configuration problem",
     baseline_changed: "settings changed, a quick resync is required",
+    deleting: "being deleted",
+    deletion_incomplete: "the deletion did not finish",
+    unknown: "paused",
   } satisfies Record<PauseReason, string>,
   phases: { starting: "Starting", listing: "Listing files", transferring: "Transferring", finalizing: "Finalizing" } satisfies Record<Phase, string>,
   boot: {

@@ -2,9 +2,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
-  Account, Boot, Config, CoordStatus, DropProgress, LocalCheck, OauthState, OpenResult, PreviewDto, Profile,
+  Account, Boot, Config, DeleteReport, DeleteScope, CoordStatus, DropProgress, LocalCheck, OauthState, OpenResult, PreviewDto, Profile,
   ProfileKind, Progress, ProviderDto, RemoteEntry, RemoteTarget, RunSummary, SaveResult, StatusDto, StepResult,
-  UpdateInfo, ValidationReport, Vault,
+  LibraryView, Theme, UpdateInfo, ValidationReport, Vault,
 } from "./types";
 
 export interface VaultSettingsInput { name?: string; local_path?: string; interval_min?: number; closed_interval_min?: number; extra_excludes?: string[] }
@@ -18,6 +18,13 @@ export const api = {
   checkLocalFolder: (path: string, vaultId: string | null) => invoke<LocalCheck>("check_local_folder", { path, vaultId }),
   addVault: (input: AddVaultInput) => invoke<Vault>("add_vault", { input }),
   removeVault: (vaultId: string) => invoke<void>("remove_vault", { vaultId }),
+  deleteVault: (vaultId: string, scope: DeleteScope, confirmName: string) =>
+    invoke<DeleteReport>("delete_vault", { vaultId, scope, confirmName }),
+  cancelDelete: (vaultId: string) => invoke<void>("cancel_delete", { vaultId }),
+  resumeVault: (vaultId: string) => invoke<void>("resume_vault", { vaultId }),
+  setLibraryView: (view: LibraryView) => invoke<Config>("set_library_view", { view }),
+  setVaultGroup: (vaultId: string, groupId: string | null) => invoke<Config>("set_vault_group", { vaultId, groupId }),
+  setTheme: (theme: Theme) => invoke<Config>("set_theme", { theme }),
   saveVaultSettings: (vaultId: string, input: VaultSettingsInput) => invoke<SaveResult>("save_vault_settings", { vaultId, input }),
   // accounts
   listProviders: () => invoke<ProviderDto[]>("list_providers"),

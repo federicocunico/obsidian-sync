@@ -61,6 +61,8 @@ fn vault(id: &str, local: &Path) -> Vault {
         interval_min: 5,
         closed_interval_min: 5,
         extra_excludes: vec![],
+        added_at: None,
+        group_id: None,
     }
 }
 
@@ -396,4 +398,36 @@ async fn remove_deletes_no_file() {
     // B is untouched and still syncs.
     write(&r.b, "b.md", "b");
     ok(&run(&r, Job::Resync("B".into())).await);
+}
+
+async fn delete_remote(r: &Rig, vault: &str) -> JobResult {
+    r.exec.execute(Job::DeleteRemote(vault.into()), ctx()).await
+}
+
+#[tokio::test]
+async fn delete_remote_purges_only_the_vault_folder() {
+    let r = rig();
+    write(&r.cloud.join("Obsidian/A"), "note.md", "x");
+    write(&r.cloud.join("Obsidian/A"), ".obsidian/app.json", "{}");
+    assert_eq!(delete_remote(&r, "A").await, JobResult::Deleted(Ok(())));
+    assert!(!r.cloud.join("Obsidian/A").exists());
+    assert!(
+        r.cloud.join("Obsidian/B").exists(),
+        "other vaults untouched"
+    );
+    // Already gone: still a success.
+    assert_eq!(delete_remote(&r, "A").await, JobResult::Deleted(Ok(())));
+}
+
+#[tokio::test]
+async fn delete_remote_refuses_paths_outside_the_vault_folder() {
+    let r = rig();
+    let mut cfg = r.core.config();
+    cfg.vaults[1].remote_path = "Obsidian".into();
+    *r.core.config.write().unwrap() = cfg;
+    assert_eq!(
+        delete_remote(&r, "B").await,
+        JobResult::Rejected(om_lib::sync::coordinator::Rejection::NotConfigured)
+    );
+    assert!(r.cloud.join("Obsidian/A").exists());
 }

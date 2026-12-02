@@ -4,7 +4,9 @@ export type Outcome =
   | "Success" | "SuccessWithConflicts" | "NeedsResync" | "SafetyStop" | "AuthError"
   | "QuotaExceeded" | "TransientError" | "ConfigError" | "Cancelled" | "EngineError";
 
-export type PauseReason = "needs_resync" | "safety_stop" | "auth_error" | "config_error" | "baseline_changed";
+export type PauseReason =
+  | "needs_resync" | "safety_stop" | "auth_error" | "config_error" | "baseline_changed"
+  | "deleting" | "deletion_incomplete" | "unknown";
 export type Phase = "starting" | "listing" | "transferring" | "finalizing";
 export type ProfileKind = "drive_service_account" | "drive_oauth" | "dropbox_oauth" | "onedrive_personal" | "mega";
 
@@ -33,6 +35,7 @@ export interface Progress {
 export interface VaultStatus {
   id: string; paused: PauseReason | null; last: RunSummary | null; initialized: boolean;
   consecutive_transient: number; final_retry_pending: boolean; queued: boolean; next_periodic_at: string | null;
+  last_success_at: string | null;
 }
 
 export interface CoordStatus {
@@ -67,8 +70,19 @@ export interface Account extends Profile { vaults: string[] }
 export interface Vault {
   id: string; name: string; account_id: string; remote_path: string; local_path: string;
   interval_min: number; closed_interval_min: number; extra_excludes: string[];
+  added_at: string | null; group_id: string | null;
 }
-export interface Config { schema_version: number; accounts: Profile[]; vaults: Vault[]; last_used_vault: string | null }
+export type Layout = "grid" | "list";
+export type SortKey = "name" | "added" | "last_success" | "provider";
+export interface Group { id: string; name: string; collapsed: boolean }
+export interface LibraryView { layout: Layout; sort: { key: SortKey; desc: boolean }; groups: Group[] }
+/** Appearance spec: "system" follows the OS. */
+export type Theme = "system" | "light" | "dark";
+
+export interface Config {
+  schema_version: number; accounts: Profile[]; vaults: Vault[]; last_used_vault: string | null; library: LibraryView;
+  appearance: { theme: Theme };
+}
 
 export interface ProviderDto { kind: ProfileKind; name: string; tier: "main" | "advanced" | "experimental"; one_click: boolean; warning: string | null }
 export interface RemoteEntry { name: string; path: string; is_dir: boolean; is_vault: boolean; size: number | null; modified: string | null }
@@ -94,3 +108,8 @@ export interface OpenResult { opened: boolean; installed: boolean; registration:
 export type OauthState =
   | { state: "starting" } | { state: "waiting_for_browser"; url: string } | { state: "connected" }
   | { state: "failed"; reason: string } | { state: "cancelled" } | { state: "timed_out" };
+
+export type DeleteScope = "library" | "local" | "everywhere";
+export type DeleteStep =
+  | { state: "done" } | { state: "skipped" } | { state: "not_run" } | { state: "failed"; detail: string };
+export interface DeleteReport { remote: DeleteStep; local: DeleteStep; library: DeleteStep }

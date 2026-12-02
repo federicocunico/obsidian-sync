@@ -120,6 +120,16 @@ pub fn lsjson_file(target: &str) -> Vec<String> {
     with_log(vec!["lsjson".into(), target.into()])
 }
 
+/// Delete a folder and everything in it. Drive moves it to the trash explicitly; the other
+/// backends' defaults already keep deletions recoverable (design D2).
+pub fn purge(target: &str, drive: bool) -> Vec<String> {
+    let mut v = vec!["purge".into(), target.into()];
+    if drive {
+        v.push("--drive-use-trash=true".into());
+    }
+    with_log(v)
+}
+
 pub fn mkdir(target: &str) -> Vec<String> {
     with_log(vec!["mkdir".into(), target.into()])
 }

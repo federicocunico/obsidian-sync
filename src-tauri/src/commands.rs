@@ -37,6 +37,7 @@ pub fn rejection_text(r: &Rejection) -> String {
         Rejection::NotConfigured => "Finish setup first".into(),
         Rejection::ShuttingDown => "Obsidian Manager is quitting".into(),
         Rejection::EngineMissing => crate::rclone::runner::ENGINE_MISSING.into(),
+        Rejection::Retiring => "This vault is being deleted".into(),
     }
 }
 
@@ -47,6 +48,9 @@ pub fn pause_text(p: PauseReason) -> &'static str {
         PauseReason::AuthError => "login required",
         PauseReason::ConfigError => "configuration problem",
         PauseReason::BaselineChanged => "settings changed, resync required",
+        PauseReason::Deleting => "being deleted",
+        PauseReason::DeletionIncomplete => "deletion incomplete",
+        PauseReason::Unknown => "paused",
     }
 }
 
@@ -119,6 +123,91 @@ pub async fn add_vault(core: Core<'_>, input: library::AddVaultInput) -> Res<Vau
 #[tauri::command]
 pub async fn remove_vault(core: Core<'_>, vault_id: String) -> Res<()> {
     core.remove_vault(&vault_id).await
+}
+
+/// Delete a vault (vault-deletion spec). `Err`: refused or cancelled, nothing deleted.
+/// `Ok(report)`: what was deleted; a partial report leaves the vault in the library, paused.
+#[tauri::command]
+pub async fn delete_vault(
+    core: Core<'_>,
+    vault_id: String,
+    scope: crate::deletion::Scope,
+    confirm_name: String,
+) -> Res<crate::deletion::DeleteReport> {
+    let vault = core
+        .config()
+        .vault(&vault_id)
+        .cloned()
+        .ok_or("Vault not found")?;
+    let core: &AppCore = &core;
+    let report = crate::deletion::run(core, &vault, scope, &confirm_name).await?;
+    log::info!("delete {} ({scope:?}): {report:?}", vault.name);
+    Ok(report)
+}
+
+/// Cancel a deletion still waiting for the vault's current sync to end.
+#[tauri::command]
+pub fn cancel_delete(core: Core<'_>, vault_id: String) {
+    core.delete_cancelled
+        .lock()
+        .unwrap()
+        .insert(vault_id.clone());
+    if let Some(c) = core.coord.get() {
+        c.unretire(&vault_id);
+    }
+}
+
+/// Resume a vault left paused by an incomplete or interrupted deletion.
+#[tauri::command]
+pub fn resume_vault(core: Core<'_>, vault_id: String) -> Res<()> {
+    let c = core
+        .coord
+        .get()
+        .ok_or("Obsidian Manager is still starting")?;
+    let paused = c.status().vault(&vault_id).and_then(|v| v.paused);
+    match paused {
+        Some(PauseReason::DeletionIncomplete | PauseReason::Deleting | PauseReason::Unknown) => {
+            c.set_paused(&vault_id, None);
+            Ok(())
+        }
+        _ => Err("This vault is not paused by a deletion".into()),
+    }
+}
+
+/// Library layout, sort and groups (library-organization spec). Display only.
+#[tauri::command]
+pub async fn set_library_view(core: Core<'_>, view: config::LibraryView) -> Res<config::Config> {
+    let mut cfg = core.config();
+    cfg.set_library_view(view)?;
+    core.persist(cfg, None).await?;
+    Ok(core.config())
+}
+
+/// Light/dark theme choice (appearance spec): saved, then applied to the native window frame.
+#[tauri::command]
+pub async fn set_theme(
+    app: AppHandle,
+    core: Core<'_>,
+    theme: config::Theme,
+) -> Res<config::Config> {
+    let mut cfg = core.config();
+    cfg.appearance.theme = theme;
+    core.persist(cfg, None).await?;
+    crate::startup_flow::apply_theme(&app, theme);
+    Ok(core.config())
+}
+
+/// Move a vault into a library group (`None`: ungrouped). Display only.
+#[tauri::command]
+pub async fn set_vault_group(
+    core: Core<'_>,
+    vault_id: String,
+    group_id: Option<String>,
+) -> Res<config::Config> {
+    let mut cfg = core.config();
+    cfg.set_vault_group(&vault_id, group_id.as_deref())?;
+    core.persist(cfg, None).await?;
+    Ok(core.config())
 }
 
 #[derive(Deserialize)]

@@ -76,6 +76,8 @@ pub enum Job {
     ForceDeletions(VaultId),
     Validate(ValidateArgs),
     List(ListArgs),
+    /// Move a retired vault's remote folder to the provider's trash (vault-deletion spec).
+    DeleteRemote(VaultId),
 }
 
 impl Job {
@@ -87,12 +89,15 @@ impl Job {
             Job::ForceDeletions(_) => "force-deletions",
             Job::Validate(_) => "validation",
             Job::List(_) => "listing",
+            Job::DeleteRemote(_) => "delete-remote",
         }
     }
     /// The vault a job acts on (account jobs have none).
     pub fn vault(&self) -> Option<&str> {
         match self {
-            Job::Sync(v, _) | Job::Resync(v) | Job::ForceDeletions(v) => Some(v),
+            Job::Sync(v, _) | Job::Resync(v) | Job::ForceDeletions(v) | Job::DeleteRemote(v) => {
+                Some(v)
+            }
             Job::Preview { vault, .. } => Some(vault),
             Job::Validate(_) | Job::List(_) => None,
         }
@@ -105,6 +110,8 @@ pub enum JobResult {
     Preview(RunSummary, Preview),
     Validation(ValidationReport),
     Listing(Result<Vec<RemoteEntry>, crate::rclone::errors::MatchedCause>),
+    /// Outcome of `DeleteRemote`.
+    Deleted(Result<(), crate::rclone::errors::MatchedCause>),
     /// The job was not run.
     Rejected(Rejection),
 }
@@ -120,6 +127,8 @@ pub enum Rejection {
     NotConfigured,
     ShuttingDown,
     EngineMissing,
+    /// The vault is being deleted.
+    Retiring,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -147,6 +156,9 @@ pub struct VaultStatus {
     pub final_retry_pending: bool,
     pub queued: bool,
     pub next_periodic_at: Option<String>,
+    /// End of the last successful run (RFC 3339).
+    #[serde(default)]
+    pub last_success_at: Option<String>,
 }
 
 /// Snapshot exposed to the UI and the tray.
@@ -231,6 +243,9 @@ enum Msg {
     Job(Job, Option<oneshot::Sender<JobResult>>),
     ObsidianRunning(bool),
     SetPaused(VaultId, Option<PauseReason>),
+    /// Freeze a vault for deletion; reply once no run of it is active.
+    Retire(VaultId, oneshot::Sender<bool>),
+    Unretire(VaultId),
     ConfigChanged,
     Quit {
         final_sync: bool,
@@ -276,6 +291,20 @@ impl CoordinatorHandle {
             v.paused = reason;
         }
         let _ = self.tx.send(Msg::SetPaused(vault.to_string(), reason));
+    }
+    /// Freeze a vault before deleting it (design D2): drop its queued jobs, pause it with
+    /// `Deleting`, and resolve once no run of it is active. `false` when the vault is unknown
+    /// or the coordinator is gone.
+    pub async fn retire(&self, vault: &str) -> bool {
+        let (tx, rx) = oneshot::channel();
+        if self.tx.send(Msg::Retire(vault.to_string(), tx)).is_err() {
+            return false;
+        }
+        rx.await.unwrap_or(false)
+    }
+    /// Undo `retire` (deletion cancelled before anything was deleted).
+    pub fn unretire(&self, vault: &str) {
+        let _ = self.tx.send(Msg::Unretire(vault.to_string()));
     }
     /// The library or a vault's settings changed: reload vaults and fingerprints.
     pub fn config_changed(&self) {
@@ -345,6 +374,8 @@ struct Inner<E: Executor, C: Clock> {
     quitting: bool,
     quit_reply: Option<(oneshot::Sender<()>, Duration)>,
     quit_finals: HashSet<VaultId>,
+    /// `retire` callers waiting for that vault's active run to end.
+    retire_waiters: HashMap<VaultId, Vec<oneshot::Sender<bool>>>,
 }
 
 /// Spawn the coordinator. `tick` is the scheduler resolution (30 s in production).
@@ -375,6 +406,7 @@ pub fn spawn<E: Executor, C: Clock>(
         quitting: false,
         quit_reply: None,
         quit_finals: HashSet::new(),
+        retire_waiters: HashMap::new(),
     };
     inner.reload_vaults();
     tokio::spawn(run_actor(inner, rx, tx.clone(), tick));
@@ -488,6 +520,7 @@ impl<E: Executor, C: Clock> Inner<E, C> {
                         next_periodic_at: self
                             .next_deadline(id)
                             .map(|t| chrono::DateTime::<chrono::Utc>::from(t).to_rfc3339()),
+                        last_success_at: rt.state.last_success_at.clone(),
                     })
                 })
                 .collect();
@@ -515,6 +548,42 @@ impl<E: Executor, C: Clock> Inner<E, C> {
                     (self.hooks.save_state)(&id, &rt.state);
                 }
                 self.refresh_initialized(&id);
+                self.publish();
+            }
+            Msg::Retire(id, reply) => {
+                let Some(rt) = self.vaults.get_mut(&id) else {
+                    let _ = reply.send(false);
+                    return;
+                };
+                rt.state.paused = Some(PauseReason::Deleting);
+                (self.hooks.save_state)(&id, &rt.state);
+                if let Some((_, replies)) = self.pending_kind.remove(&id) {
+                    for r in replies {
+                        let _ = r.send(JobResult::Rejected(Rejection::Retiring));
+                    }
+                }
+                self.pending.retain(|v| *v != id);
+                let (drop, keep): (VecDeque<_>, VecDeque<_>) = std::mem::take(&mut self.queue)
+                    .into_iter()
+                    .partition(|(j, _)| j.vault() == Some(id.as_str()));
+                self.queue = keep;
+                for (_, r) in drop {
+                    Self::reject(r, Rejection::Retiring);
+                }
+                if self.is_busy_with(&id) {
+                    self.retire_waiters.entry(id).or_default().push(reply);
+                } else {
+                    let _ = reply.send(true);
+                }
+                self.publish();
+            }
+            Msg::Unretire(id) => {
+                if let Some(rt) = self.vaults.get_mut(&id) {
+                    if rt.state.paused == Some(PauseReason::Deleting) {
+                        rt.state.paused = None;
+                        (self.hooks.save_state)(&id, &rt.state);
+                    }
+                }
                 self.publish();
             }
             Msg::ConfigChanged => {
@@ -625,8 +694,19 @@ impl<E: Executor, C: Clock> Inner<E, C> {
             return Self::reject(reply, Rejection::EngineMissing);
         }
         if let Some(v) = job.vault() {
-            if !self.vaults.contains_key(v) {
+            let Some(rt) = self.vaults.get(v) else {
                 return Self::reject(reply, Rejection::NotConfigured);
+            };
+            // Only a retired vault's remote folder may be deleted, and nothing else may run
+            // for a vault being deleted.
+            let deleting = rt.state.paused == Some(PauseReason::Deleting);
+            match (&job, deleting) {
+                (Job::DeleteRemote(_), false) => {
+                    return Self::reject(reply, Rejection::NotConfigured)
+                }
+                (Job::DeleteRemote(_), true) => {}
+                (_, true) => return Self::reject(reply, Rejection::Paused(PauseReason::Deleting)),
+                _ => {}
             }
         }
         if let Job::Sync(id, kind) = &job {
@@ -766,6 +846,11 @@ impl<E: Executor, C: Clock> Inner<E, C> {
         if let Some(Active { reply: Some(r), .. }) = active {
             let _ = r.send(result);
         }
+        if let Some(waiters) = job.vault().and_then(|v| self.retire_waiters.remove(v)) {
+            for w in waiters {
+                let _ = w.send(true);
+            }
+        }
         self.publish();
     }
 
@@ -803,6 +888,11 @@ impl<E: Executor, C: Clock> Inner<E, C> {
             rt.final_retry_pending = !o.is_success();
         } else if o.is_success() {
             rt.final_retry_pending = false;
+        }
+        if o.is_success() && matches!(job, Job::Sync(..) | Job::Resync(_) | Job::ForceDeletions(_))
+        {
+            rt.state.last_success_at =
+                Some(chrono::DateTime::<chrono::Utc>::from(now).to_rfc3339());
         }
         rt.state.last_outcome = Some(s.clone());
         (self.hooks.save_state)(id, &rt.state);
@@ -977,6 +1067,7 @@ mod tests {
             match job {
                 Job::Validate(_) => JobResult::Validation(ValidationReport::default()),
                 Job::List(_) => JobResult::Listing(Ok(vec![])),
+                Job::DeleteRemote(_) => JobResult::Deleted(Ok(())),
                 Job::Preview { .. } => {
                     JobResult::Preview(summary(&job, outcome), Preview::default())
                 }
@@ -1330,6 +1421,86 @@ mod tests {
         r.clock.advance(Duration::from_secs(3600));
         settle().await;
         assert_eq!(r.fake.log().len(), 8);
+    }
+
+    #[tokio::test]
+    async fn retire_drops_queued_jobs_waits_for_the_run_and_blocks_syncs() {
+        let r = rig_with(
+            false,
+            &[("v", initialized_state()), ("w", initialized_state())],
+        );
+        // v is running, a Manual sync of v is queued behind it.
+        let h = r.h.clone();
+        let running = tokio::spawn(async move { h.request(sync("v", SyncKind::Manual)).await });
+        settle().await;
+        let h = r.h.clone();
+        let queued = tokio::spawn(async move { h.request(sync("v", SyncKind::Manual)).await });
+        settle().await;
+        let h = r.h.clone();
+        let retired = tokio::spawn(async move { h.retire("v").await });
+        settle().await;
+        assert_eq!(
+            queued.await.unwrap(),
+            JobResult::Rejected(Rejection::Retiring)
+        );
+        assert!(!retired.is_finished(), "waits for the active run");
+        r.fake.release();
+        settle().await;
+        assert!(retired.await.unwrap());
+        assert!(matches!(running.await.unwrap(), JobResult::Run(_)));
+        assert_eq!(
+            r.h.status().vault("v").unwrap().paused,
+            Some(PauseReason::Deleting)
+        );
+        // Nothing but the remote deletion runs for v; other vaults keep syncing.
+        assert_eq!(
+            r.h.request(Job::Resync("v".into())).await,
+            JobResult::Rejected(Rejection::Paused(PauseReason::Deleting))
+        );
+        let h = r.h.clone();
+        let other = tokio::spawn(async move { h.request(sync("w", SyncKind::Manual)).await });
+        settle().await;
+        r.fake.release();
+        assert!(matches!(other.await.unwrap(), JobResult::Run(_)));
+        let h = r.h.clone();
+        let del = tokio::spawn(async move { h.request(Job::DeleteRemote("v".into())).await });
+        settle().await;
+        r.fake.release();
+        assert_eq!(del.await.unwrap(), JobResult::Deleted(Ok(())));
+    }
+
+    #[tokio::test]
+    async fn delete_remote_needs_retire_and_unretire_resumes() {
+        let r = rig(true, initialized_state());
+        assert_eq!(
+            r.h.request(Job::DeleteRemote("v".into())).await,
+            JobResult::Rejected(Rejection::NotConfigured)
+        );
+        assert!(r.h.retire("v").await);
+        assert!(!r.h.retire("unknown").await);
+        r.h.unretire("v");
+        settle().await;
+        assert_eq!(r.h.status().vault("v").unwrap().paused, None);
+        assert!(matches!(
+            r.h.request(sync("v", SyncKind::Manual)).await,
+            JobResult::Run(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn last_success_survives_a_later_failure() {
+        let r = rig(true, initialized_state());
+        r.fake
+            .script("v", &[Outcome::Success, Outcome::TransientError]);
+        r.h.request(sync("v", SyncKind::Manual)).await;
+        settle().await;
+        let first = r.h.status().vault("v").unwrap().last_success_at.clone();
+        assert!(first.is_some());
+        assert_eq!(r.saved.lock().unwrap()["v"].last_success_at, first);
+        r.clock.advance(Duration::from_secs(60));
+        r.h.request(sync("v", SyncKind::Manual)).await;
+        settle().await;
+        assert_eq!(r.h.status().vault("v").unwrap().last_success_at, first);
     }
 
     #[tokio::test]

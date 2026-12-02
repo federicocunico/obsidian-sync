@@ -164,6 +164,8 @@ fn do_import(old: &AppPaths, new: &AppPaths, old_cfg: &v1::Config) -> io::Result
             interval_min: old_cfg.sync.interval_min,
             closed_interval_min: crate::config::DEFAULT_CLOSED_INTERVAL_MIN,
             extra_excludes: old_cfg.sync.extra_excludes.clone(),
+            added_at: None,
+            group_id: None,
         };
 
         // Filters: copied verbatim together with bisync's `.md5` sidecar.

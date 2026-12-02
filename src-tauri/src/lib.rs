@@ -4,6 +4,7 @@ pub mod accounts;
 pub mod app_state;
 pub mod commands;
 pub mod config;
+pub mod deletion;
 pub mod library;
 pub mod notify;
 pub mod obsidian;
@@ -71,6 +72,12 @@ pub fn run() {
             commands::check_local_folder,
             commands::add_vault,
             commands::remove_vault,
+            commands::delete_vault,
+            commands::cancel_delete,
+            commands::resume_vault,
+            commands::set_library_view,
+            commands::set_theme,
+            commands::set_vault_group,
             commands::save_vault_settings,
             commands::list_providers,
             commands::list_profiles,

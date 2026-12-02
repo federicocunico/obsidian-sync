@@ -10,7 +10,8 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test": "vitest run",
-    "fetch-rclone": "node scripts/fetch-rclone.mjs"
+    "fetch-rclone": "node scripts/fetch-rclone.mjs",
+    "screenshots": "node scripts/screenshots.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "2.12.5"

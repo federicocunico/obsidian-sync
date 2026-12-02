@@ -284,8 +284,12 @@ mod tests {
                 interval_min: 7,
                 closed_interval_min: crate::config::DEFAULT_CLOSED_INTERVAL_MIN,
                 extra_excludes: vec!["*.pdf".into()],
+                added_at: None,
+                group_id: None,
             }],
             last_used_vault: Some("v1".into()),
+            library: Default::default(),
+            appearance: Default::default(),
         }
     }
 

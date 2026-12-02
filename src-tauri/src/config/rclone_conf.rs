@@ -208,6 +208,33 @@ mod tests {
         }
     }
 
+    /// Deleted vault folders must stay recoverable (vault-deletion spec): no generated section
+    /// may turn the provider's trash off.
+    #[test]
+    fn never_disables_the_trash() {
+        for kind in [
+            ProfileKind::DriveServiceAccount,
+            ProfileKind::DriveOauth,
+            ProfileKind::DropboxOauth,
+            ProfileKind::OnedrivePersonal,
+            ProfileKind::Mega,
+        ] {
+            let p = profile("x", kind);
+            let out = render(
+                "",
+                &[SectionInput {
+                    profile: &p,
+                    service_account_file: None,
+                    client: Some(("id".into(), "secret".into())),
+                    new_secret: Some("s".into()),
+                }],
+            )
+            .to_lowercase();
+            assert!(!out.contains("hard_delete"), "{kind:?}: {out}");
+            assert!(!out.contains("use_trash"), "{kind:?}: {out}");
+        }
+    }
+
     #[test]
     fn refreshed_token_survives_regeneration() {
         let a = profile("a", ProfileKind::DropboxOauth);

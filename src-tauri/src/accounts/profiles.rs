@@ -560,6 +560,8 @@ mod tests {
             interval_min: 5,
             closed_interval_min: crate::config::DEFAULT_CLOSED_INTERVAL_MIN,
             extra_excludes: vec![],
+            added_at: None,
+            group_id: None,
         }
     }
 

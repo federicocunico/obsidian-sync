@@ -43,6 +43,70 @@ pub fn vault_paths(json: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Paths of the vaults Obsidian marks as open (`"open": true`). `None` when the document is not
+/// a readable registry.
+pub fn open_vault_paths(json: &str) -> Option<Vec<String>> {
+    let v = serde_json::from_str::<serde_json::Value>(json).ok()?;
+    let m = v.get("vaults")?.as_object()?;
+    Some(
+        m.values()
+            .filter(|e| e.get("open").and_then(|o| o.as_bool()) == Some(true))
+            .filter_map(|e| e.get("path").and_then(|p| p.as_str()).map(String::from))
+            .collect(),
+    )
+}
+
+/// Is `vault` open in Obsidian according to `json`? `None` when unreadable.
+pub fn is_open_in(json: &str, vault: &str) -> Option<bool> {
+    Some(
+        open_vault_paths(json)?
+            .iter()
+            .any(|p| same(p, vault, CASE_INSENSITIVE)),
+    )
+}
+
+/// Path comparison mode of the supported platforms' file systems.
+pub const CASE_INSENSITIVE: bool = cfg!(any(windows, target_os = "macos"));
+
+/// Source of the open-vault set (the real `obsidian.json` in production, a fake in tests).
+pub trait RegistrySource: Send + 'static {
+    /// Paths currently marked open, or `None` when the registry cannot be read.
+    fn open_paths(&mut self) -> Option<Vec<String>>;
+}
+
+/// Reads `obsidian.json` again only when its modification time changes.
+#[derive(Default)]
+pub struct FileRegistry {
+    file: Option<PathBuf>,
+    seen: Option<(std::time::SystemTime, Option<Vec<String>>)>,
+}
+
+impl FileRegistry {
+    pub fn new() -> Self {
+        Self::at(registry_path())
+    }
+    pub fn at(file: Option<PathBuf>) -> Self {
+        Self { file, seen: None }
+    }
+}
+
+impl RegistrySource for FileRegistry {
+    fn open_paths(&mut self) -> Option<Vec<String>> {
+        let f = self.file.as_ref()?;
+        let mtime = std::fs::metadata(f).and_then(|m| m.modified()).ok()?;
+        if let Some((t, paths)) = &self.seen {
+            if *t == mtime {
+                return paths.clone();
+            }
+        }
+        let paths = std::fs::read_to_string(f)
+            .ok()
+            .and_then(|j| open_vault_paths(&j));
+        self.seen = Some((mtime, paths.clone()));
+        paths
+    }
+}
+
 /// Compare normalized paths: case-insensitive on Windows and macOS, exact elsewhere.
 pub fn same(a: &str, b: &str, case_insensitive: bool) -> bool {
     let norm = |s: &str| {
@@ -119,6 +183,37 @@ pub fn with_vault(json: Option<&str>, vault: &str, id: &str, ts_ms: u64) -> Resu
     serde_json::to_string(&root).map_err(|e| e.to_string())
 }
 
+/// `json` without the entries of `vault`, or `None` when it has none (or is unreadable).
+pub fn without_vault(json: &str, vault: &str) -> Option<String> {
+    let mut root = serde_json::from_str::<serde_json::Value>(json).ok()?;
+    let vaults = root.get_mut("vaults")?.as_object_mut()?;
+    let before = vaults.len();
+    vaults.retain(|_, e| {
+        !e.get("path")
+            .and_then(|p| p.as_str())
+            .is_some_and(|p| same(p, vault, CASE_INSENSITIVE))
+    });
+    (vaults.len() != before).then(|| serde_json::to_string(&root).ok())?
+}
+
+/// Unregister a deleted vault (the caller makes sure Obsidian is not running). Keeps
+/// `obsidian.json.bak` and writes atomically, like `register_at`.
+pub fn unregister_at(file: &Path, vault: &str) -> Result<(), String> {
+    let current = std::fs::read_to_string(file)
+        .map_err(|e| format!("Could not read {}: {e}", file.display()))?;
+    let Some(next) = without_vault(&current, vault) else {
+        return Ok(());
+    };
+    std::fs::copy(file, file.with_extension("json.bak"))
+        .map_err(|e| format!("Could not back up {}: {e}", file.display()))?;
+    let tmp = file.with_extension("json.om-tmp");
+    std::fs::write(&tmp, next).map_err(|e| format!("Could not write {}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, file).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("Could not write {}: {e}", file.display())
+    })
+}
+
 /// Register `vault` in `obsidian.json` (the caller makes sure Obsidian is not running). A vault
 /// already registered is left as is. The previous file is kept as `obsidian.json.bak`.
 pub fn register(vault: &str) -> Result<(), String> {
@@ -162,6 +257,42 @@ mod tests {
     use super::*;
 
     const MAC: &str = r#"{"vaults":{"a1b2c3d4e5f6a7b8":{"path":"/Users/me/My Notes #1","ts":1732870000000,"open":true},"ffff":{"path":"/Users/me/Work/","ts":1}},"frame":"hidden"}"#;
+
+    #[test]
+    fn open_flags() {
+        assert_eq!(
+            open_vault_paths(MAC).unwrap(),
+            vec!["/Users/me/My Notes #1".to_string()]
+        );
+        let win = r#"{"vaults":{"a":{"path":"C:\\Users\\Me\\Lavoro","open":true},"b":{"path":"C:\\X","open":false},"c":{"path":"C:\\Y"}}}"#;
+        assert_eq!(open_vault_paths(win).unwrap().len(), 1);
+        assert_eq!(open_vault_paths("not json"), None);
+        assert_eq!(open_vault_paths(r#"{"frame":"x"}"#), None);
+        if CASE_INSENSITIVE {
+            assert_eq!(is_open_in(win, r"c:\users\me\lavoro"), Some(true));
+        }
+        assert_eq!(is_open_in(win, r"C:\X"), Some(false));
+        assert_eq!(is_open_in("{", r"C:\X"), None);
+    }
+
+    #[test]
+    fn file_registry_rereads_on_change() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("obsidian.json");
+        let mut r = FileRegistry::at(Some(f.clone()));
+        assert_eq!(r.open_paths(), None);
+        std::fs::write(&f, r#"{"vaults":{"a":{"path":"/a","open":true}}}"#).unwrap();
+        assert_eq!(r.open_paths().unwrap(), vec!["/a".to_string()]);
+        std::fs::write(&f, r#"{"vaults":{"a":{"path":"/a","open":false}}}"#).unwrap();
+        let t = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+        std::fs::File::options()
+            .write(true)
+            .open(&f)
+            .unwrap()
+            .set_modified(t)
+            .unwrap();
+        assert_eq!(r.open_paths().unwrap(), Vec::<String>::new());
+    }
     const WIN: &str = r#"{"vaults":{"0123456789abcdef":{"path":"C:\\Users\\me\\Vault","ts":1732870000000,"open":true}}}"#;
 
     #[test]
@@ -192,11 +323,7 @@ mod tests {
         let before = std::fs::metadata(&f).unwrap().modified().unwrap();
         assert_eq!(
             check_at(Some(&f), "/Users/me/Work"),
-            if cfg!(any(windows, target_os = "macos")) || true {
-                Registration::Registered
-            } else {
-                Registration::NotRegistered
-            }
+            Registration::Registered
         );
         assert_eq!(
             check_at(Some(&f), "/Users/me/Nope"),
