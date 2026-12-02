@@ -27,6 +27,9 @@ pub struct Config {
     /// How the library is shown (library-organization spec).
     #[serde(default)]
     pub library: LibraryView,
+    /// Light/dark theme choice (appearance spec).
+    #[serde(default)]
+    pub appearance: Appearance,
 }
 
 impl Default for Config {
@@ -37,8 +40,27 @@ impl Default for Config {
             vaults: Vec::new(),
             last_used_vault: None,
             library: LibraryView::default(),
+            appearance: Appearance::default(),
         }
     }
+}
+
+/// App appearance (appearance spec).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Appearance {
+    #[serde(default)]
+    pub theme: Theme,
+}
+
+/// `System` follows the OS. An unknown value (from a newer version) reads as `System`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Theme {
+    Light,
+    Dark,
+    #[default]
+    #[serde(other)]
+    System,
 }
 
 /// Library layout, sort order and display-only groups (design D4).
@@ -493,6 +515,24 @@ mod tests {
             name: name.into(),
             collapsed: false,
         }
+    }
+
+    #[test]
+    fn appearance_defaults_unknown_values_and_round_trip() {
+        // Settings written before the feature follow the system.
+        let c: Config = serde_json::from_str(r#"{"schema_version":2}"#).unwrap();
+        assert_eq!(c.appearance.theme, Theme::System);
+        // A value from a newer version also reads as System.
+        let c: Config =
+            serde_json::from_str(r#"{"schema_version":2,"appearance":{"theme":"sepia"}}"#).unwrap();
+        assert_eq!(c.appearance.theme, Theme::System);
+        for t in [Theme::System, Theme::Light, Theme::Dark] {
+            let mut c = Config::default();
+            c.appearance.theme = t;
+            let back: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+            assert_eq!(back.appearance.theme, t);
+        }
+        assert_eq!(serde_json::to_string(&Theme::Dark).unwrap(), r#""dark""#);
     }
 
     #[test]

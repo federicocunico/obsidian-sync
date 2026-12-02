@@ -289,6 +289,7 @@ mod tests {
             }],
             last_used_vault: Some("v1".into()),
             library: Default::default(),
+            appearance: Default::default(),
         }
     }
 

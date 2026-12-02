@@ -76,8 +76,12 @@ export type Layout = "grid" | "list";
 export type SortKey = "name" | "added" | "last_success" | "provider";
 export interface Group { id: string; name: string; collapsed: boolean }
 export interface LibraryView { layout: Layout; sort: { key: SortKey; desc: boolean }; groups: Group[] }
+/** Appearance spec: "system" follows the OS. */
+export type Theme = "system" | "light" | "dark";
+
 export interface Config {
   schema_version: number; accounts: Profile[]; vaults: Vault[]; last_used_vault: string | null; library: LibraryView;
+  appearance: { theme: Theme };
 }
 
 export interface ProviderDto { kind: ProfileKind; name: string; tier: "main" | "advanced" | "experimental"; one_click: boolean; warning: string | null }

@@ -183,6 +183,20 @@ pub async fn set_library_view(core: Core<'_>, view: config::LibraryView) -> Res<
     Ok(core.config())
 }
 
+/// Light/dark theme choice (appearance spec): saved, then applied to the native window frame.
+#[tauri::command]
+pub async fn set_theme(
+    app: AppHandle,
+    core: Core<'_>,
+    theme: config::Theme,
+) -> Res<config::Config> {
+    let mut cfg = core.config();
+    cfg.appearance.theme = theme;
+    core.persist(cfg, None).await?;
+    crate::startup_flow::apply_theme(&app, theme);
+    Ok(core.config())
+}
+
 /// Move a vault into a library group (`None`: ungrouped). Display only.
 #[tauri::command]
 pub async fn set_vault_group(

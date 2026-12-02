@@ -10,6 +10,7 @@ use tauri_plugin_notification::NotificationExt;
 use crate::app_state::{AppCore, Boot};
 use crate::config::import::ImportOutcome;
 use crate::config::store::{self, Loaded};
+use crate::config::Theme;
 use crate::obsidian::{monitor, registry};
 use crate::startup::{self, BootDecision, VaultInit};
 use crate::sync::coordinator::{self, CoordEvent, Hooks, Job, JobResult, SyncKind, SystemClock};
@@ -40,6 +41,22 @@ pub fn show_route(app: &AppHandle, route: &str) {
     }
     #[cfg(target_os = "macos")]
     let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
+}
+
+/// The native window frame follows the theme choice (appearance spec). `System` lets the OS
+/// decide, and the webview's `prefers-color-scheme` follows the window theme.
+pub fn apply_theme(app: &AppHandle, theme: Theme) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.set_theme(native_theme(theme));
+    }
+}
+
+pub fn native_theme(theme: Theme) -> Option<tauri::Theme> {
+    match theme {
+        Theme::System => None,
+        Theme::Light => Some(tauri::Theme::Light),
+        Theme::Dark => Some(tauri::Theme::Dark),
+    }
 }
 
 pub fn hide_main(app: &AppHandle) {
@@ -283,6 +300,8 @@ pub async fn boot(app: AppHandle, core: Arc<AppCore>) {
             log::error!("could not regenerate generated config files: {e}");
             *core.config.write().unwrap() = c.clone();
         }
+        // Before the window is first shown (appearance spec: no light flash).
+        apply_theme(&app, c.appearance.theme);
     }
     let decision = startup::decide(&loaded, |id| {
         let st = store::load_vault_state(&core.paths, id).unwrap_or_default();
@@ -500,6 +519,13 @@ pub async fn quit(app: AppHandle) {
 mod tests {
     use super::*;
     use crate::obsidian::monitor::Transition;
+
+    #[test]
+    fn theme_choice_maps_to_the_native_window_theme() {
+        assert_eq!(native_theme(Theme::System), None);
+        assert_eq!(native_theme(Theme::Light), Some(tauri::Theme::Light));
+        assert_eq!(native_theme(Theme::Dark), Some(tauri::Theme::Dark));
+    }
 
     fn cfg() -> crate::config::Config {
         serde_json::from_str(

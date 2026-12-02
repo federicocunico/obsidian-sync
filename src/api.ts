@@ -4,7 +4,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   Account, Boot, Config, DeleteReport, DeleteScope, CoordStatus, DropProgress, LocalCheck, OauthState, OpenResult, PreviewDto, Profile,
   ProfileKind, Progress, ProviderDto, RemoteEntry, RemoteTarget, RunSummary, SaveResult, StatusDto, StepResult,
-  LibraryView, UpdateInfo, ValidationReport, Vault,
+  LibraryView, Theme, UpdateInfo, ValidationReport, Vault,
 } from "./types";
 
 export interface VaultSettingsInput { name?: string; local_path?: string; interval_min?: number; closed_interval_min?: number; extra_excludes?: string[] }
@@ -24,6 +24,7 @@ export const api = {
   resumeVault: (vaultId: string) => invoke<void>("resume_vault", { vaultId }),
   setLibraryView: (view: LibraryView) => invoke<Config>("set_library_view", { view }),
   setVaultGroup: (vaultId: string, groupId: string | null) => invoke<Config>("set_vault_group", { vaultId, groupId }),
+  setTheme: (theme: Theme) => invoke<Config>("set_theme", { theme }),
   saveVaultSettings: (vaultId: string, input: VaultSettingsInput) => invoke<SaveResult>("save_vault_settings", { vaultId, input }),
   // accounts
   listProviders: () => invoke<ProviderDto[]>("list_providers"),

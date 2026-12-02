@@ -1,7 +1,7 @@
 // Shared UI state: status snapshot, configuration and accounts, refreshed from the backend.
 import { api } from "./api";
 import { S } from "./strings";
-import type { Account, Config, LibraryView, Progress, StatusDto, Vault, VaultStatus } from "./types";
+import type { Account, Config, LibraryView, Progress, StatusDto, Theme, Vault, VaultStatus } from "./types";
 
 export interface Ctx {
   status: StatusDto;
@@ -18,6 +18,7 @@ export const ctx: Ctx = {
   config: {
     schema_version: 2, accounts: [], vaults: [], last_used_vault: null,
     library: { layout: "grid", sort: { key: "name", desc: false }, groups: [] },
+    appearance: { theme: "system" },
   },
   accounts: [],
   progress: new Map(),
@@ -32,6 +33,13 @@ export async function refreshAll(): Promise<void> {
   ctx.status = status;
   ctx.config = config;
   ctx.accounts = accounts;
+  applyTheme(config.appearance?.theme ?? "system");
+}
+
+/** Appearance spec: no attribute follows the OS (CSS media query); "light"/"dark" force one. */
+export function applyTheme(theme: Theme, root: { dataset: DOMStringMap } = document.documentElement): void {
+  if (theme === "light" || theme === "dark") root.dataset.theme = theme;
+  else delete root.dataset.theme;
 }
 
 export function vaultName(id: string): string {

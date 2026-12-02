@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("./api", () => ({ api: {} }));
-const { sortVaults } = await import("./state");
+const { applyTheme, sortVaults } = await import("./state");
 import type { Vault, VaultStatus } from "./types";
 
 const v = (name: string, extra: Partial<Vault> = {}): Vault => ({
@@ -35,5 +35,17 @@ describe("sortVaults", () => {
     expect(names(sortVaults(xs, [], { key: "added", desc: true }, () => ""))).toEqual(["B", "A", "C"]);
     const prov = (x: Vault) => (x.name === "B" ? "Dropbox" : x.name === "C" ? "" : "OneDrive");
     expect(names(sortVaults(xs, [], { key: "provider", desc: false }, prov))).toEqual(["B", "A", "C"]);
+  });
+});
+
+describe("applyTheme", () => {
+  it("forces light or dark and removes the attribute for system", () => {
+    const root = { dataset: {} as DOMStringMap };
+    applyTheme("dark", root);
+    expect(root.dataset.theme).toBe("dark");
+    applyTheme("light", root);
+    expect(root.dataset.theme).toBe("light");
+    applyTheme("system", root);
+    expect(root.dataset.theme).toBeUndefined();
   });
 });

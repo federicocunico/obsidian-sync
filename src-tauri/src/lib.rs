@@ -76,6 +76,7 @@ pub fn run() {
             commands::cancel_delete,
             commands::resume_vault,
             commands::set_library_view,
+            commands::set_theme,
             commands::set_vault_group,
             commands::save_vault_settings,
             commands::list_providers,
