@@ -92,6 +92,8 @@ function update(): void {
 window.addEventListener("hashchange", () => void render());
 
 void (async () => {
+  // Demo mode (project-docs spec): dev server only; Vite drops this branch from release builds.
+  if (import.meta.env.DEV && new URLSearchParams(location.search).has("demo")) await (await import("./demo")).installDemo();
   await refreshStatus();
   const pending = await api.routeReady();
   if (pending && pending !== location.hash) location.hash = pending;

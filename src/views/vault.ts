@@ -180,7 +180,7 @@ export function vaultView(root: HTMLElement, params: URLSearchParams): View {
             note = r.resync_required ? "Saved. Automatic sync of this vault is paused until the quick resync below." : "Saved.";
           });
         }, "primary", busy)),
-      h("p", { class: "muted small" }, `Removing only stops syncing — files stay on this computer and on ${provider}.`));
+      h("p", { class: "muted small" }, `Delete vault… lets you choose: only stop syncing, or also move the files to the trash on this computer and on ${provider}.`));
   }
 
   /** Last run: time, transfers, conflicts and file warnings (oversized files included). */

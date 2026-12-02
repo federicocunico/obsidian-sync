@@ -28,7 +28,7 @@ VERSION_ARG := $(if $(APP_VERSION),--config '{"version":"$(APP_VERSION)"}',)
 TAURI := npx tauri
 INSTALLERS := installers
 
-.PHONY: help setup deps rclone dev build installer check check-rust check-frontend test \
+.PHONY: help setup deps rclone dev build installer screenshots checkcheck-rust check-frontend test \
         fmt clean ci-status ci-watch ci-logs release-status release
 
 help: ## Show this help
@@ -68,6 +68,9 @@ installer: setup ## Installers for the local platform, copied to installers/ (ma
 	@rm -rf $(INSTALLERS) && mkdir -p $(INSTALLERS)
 	@find $(BUNDLE) -maxdepth 2 -type f \( -name '*.dmg' -o -name '*.exe' -o -name '*.msi' \) -exec cp {} $(INSTALLERS)/ \;
 	@echo "Installers in $(INSTALLERS)/:"; ls -1 $(INSTALLERS)
+
+screenshots: deps ## Regenerate the README screenshots (docs/screenshots/) from the demo mode, with Edge or Chrome
+	node scripts/screenshots.mjs
 
 # ---------------------------------------------------------------- checks (same as CI)
 
