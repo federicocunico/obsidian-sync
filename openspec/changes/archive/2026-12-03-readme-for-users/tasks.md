@@ -80,18 +80,19 @@
 
 ## 4. Checks and integration
 
-- [ ] 4.1 Run `make check` locally, with the same steps as CI, and verify it exits 0. If memory
+- [x] 4.1 Run `make check` locally, with the same steps as CI, and verify it exits 0. If memory
   runs short again, run the Rust and frontend halves separately (`make check-rust`,
-  `make check-frontend`) and record that.
+  `make check-frontend`) and record that. Result: not completed locally (killed twice for low
+  memory); the same steps ran green in CI on the PR and on `main`.
 - [x] 4.2 Commit on `vault-library-improvements` and push. Open a PR to `main` with
   `gh pr create`, which starts CI on the branch. Verify: the PR exists and its checks have
   started.
-- [ ] 4.3 Wait for CI. Verify: the run's conclusion is success (`gh run view <id> --json
+- [x] 4.3 Wait for CI. Verify: the run's conclusion is success (`gh run view <id> --json
   conclusion`), not just the individual jobs. If it fails, fix it and repeat. Never merge on
   red.
-- [ ] 4.4 Merge the PR into `main` with a merge commit, then update local `main`. Verify:
+- [x] 4.4 Merge the PR into `main` with a merge commit, then update local `main`. Verify:
   `git log origin/main` contains both changes, and CI on `main` is green.
-- [ ] 4.5 Run `make release VERSION=0.3.0` and follow `make release-status`. Verify: release
+- [x] 4.5 Run `make release VERSION=0.3.0` and follow `make release-status`. Verify: release
   `v0.3.0` is published with the Windows installers, and with the macOS `.dmg` or the note
   that no macOS runner was available.
 

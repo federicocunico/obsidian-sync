@@ -245,6 +245,9 @@ straight from your computer to your cloud provider. See [PRIVACY.md](PRIVACY.md)
   `rclone dedupe --dedupe-mode interactive <remote>:<folder>`. The app never removes
   duplicates on its own.
 - **Login fails because port 53682 is in use:** close other logins (or rclone) and try again.
+- **Dropbox says "This app has reached its user limit":** the Dropbox app behind this build does
+  not accept more users yet. Tell whoever gave you the app; the fix is on their side (see
+  *Dropbox app setup* under "For developers"), and nothing needs reinstalling.
 - **Logs:** **Activity & logs** in the app, or the folders below.
 
 <details>
@@ -405,10 +408,13 @@ registration locally: `DROPBOX_APP_KEY=… ONEDRIVE_CLIENT_ID=… npm run tauri 
 5. Copy the **App key** (not the secret) into `DROPBOX_APP_KEY` in `public_apps.rs` (or the
    repository variable of the same name). Check it with
    `OM_DROPBOX_PROBE_KEY=<app key> cargo test --test dropbox_probe` (no account needed).
-6. The app starts in *development* status (up to 500 users). When the dashboard shows about 40
-   linked users, click **Apply for production** (it asks for the privacy policy URL: this
-   repository's `PRIVACY.md`): after 50 users Dropbox gives two weeks before it blocks new
-   logins until approval.
+6. **Settings → Development users**: click **Enable additional users**. A new app starts in
+   *development* status and accepts only your own account; anyone else gets "This app has
+   reached its user limit" on the Dropbox login page. After this step it accepts up to 500
+   users.
+7. When the dashboard shows about 40 linked users, click **Apply for production** (it asks for
+   the privacy policy URL: this repository's `PRIVACY.md`): after 50 users Dropbox gives two
+   weeks before it blocks new logins until approval.
 
 </details>
 
