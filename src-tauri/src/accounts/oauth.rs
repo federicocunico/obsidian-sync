@@ -189,8 +189,18 @@ mod tests {
         let urls = Arc::new(Mutex::new(vec![]));
         let (s2, u2) = (states.clone(), urls.clone());
         if let Some(after) = cancel_after {
-            let h = h.clone();
+            let (h, u3) = (h.clone(), urls.clone());
             tokio::spawn(async move {
+                // Cancel once rclone listens (it printed the URL): on a loaded machine starting
+                // it can take longer than `after`, and a fixed delay then cancels too early.
+                let t0 = std::time::Instant::now();
+                loop {
+                    let listening = !u3.lock().unwrap().is_empty();
+                    if listening || t0.elapsed() > Duration::from_secs(30) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
                 tokio::time::sleep(after).await;
                 h.cancel(Duration::from_secs(2));
             });
