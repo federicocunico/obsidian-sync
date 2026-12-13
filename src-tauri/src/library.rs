@@ -462,6 +462,16 @@ fn folder_target(dir: &Path, name: &str) -> PathBuf {
 /// Walk the dropped `sources` and check all of them before anything is copied into `dest`:
 /// every item readable, every file within the provider limit, no folder copied into itself.
 pub fn plan_drop(sources: &[PathBuf], dest: &Path, kind: ProfileKind) -> Result<DropPlan, String> {
+    plan_drop_with(sources, dest, |size| check_size(kind, size))
+}
+
+/// `plan_drop` with the size rule passed in (tests use a small limit instead of real files of
+/// hundreds of gigabytes).
+fn plan_drop_with(
+    sources: &[PathBuf],
+    dest: &Path,
+    size_limit: impl Fn(u64) -> Result<(), String>,
+) -> Result<DropPlan, String> {
     let mut plan = DropPlan {
         dest: dest.to_path_buf(),
         entries: vec![],
@@ -472,7 +482,7 @@ pub fn plan_drop(sources: &[PathBuf], dest: &Path, kind: ProfileKind) -> Result<
         std::fs::symlink_metadata(p).map_err(|e| format!("Cannot read {}: {e}", p.display()))
     };
     let size_ok =
-        |p: &Path, size: u64| check_size(kind, size).map_err(|e| format!("{}: {e}", p.display()));
+        |p: &Path, size: u64| size_limit(size).map_err(|e| format!("{}: {e}", p.display()));
     for src in sources {
         let meta = read_meta(src)?;
         let ft = meta.file_type();
@@ -1064,17 +1074,20 @@ mod tests {
         let src = tempfile::tempdir().unwrap();
         let vault = tempfile::tempdir().unwrap();
         write(&src.path().join("notes.md"), "n");
-        let big = src.path().join("video/film.mkv");
-        std::fs::create_dir_all(big.parent().unwrap()).unwrap();
-        // Sparse on most file systems: only the length matters.
-        std::fs::File::create(&big)
-            .unwrap()
-            .set_len(300_000_000_000)
-            .unwrap();
-        let e = plan_drop(
+        // A real 300 GB file does not fit on CI runners: an 11-byte file over a 10-byte limit
+        // that answers with OneDrive's message stands in for it.
+        write(&src.path().join("video/film.mkv"), "0123456789!");
+        let onedrive_over_10_bytes = |size: u64| {
+            if size > 10 {
+                check_size(ProfileKind::OnedrivePersonal, u64::MAX)
+            } else {
+                Ok(())
+            }
+        };
+        let e = plan_drop_with(
             &[src.path().join("notes.md"), src.path().join("video")],
             vault.path(),
-            ProfileKind::OnedrivePersonal,
+            onedrive_over_10_bytes,
         )
         .unwrap_err();
         assert!(e.contains("film.mkv"), "{e}");
