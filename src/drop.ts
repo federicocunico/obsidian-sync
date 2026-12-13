@@ -4,7 +4,7 @@
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { api, errText, events } from "./api";
 import { h } from "./dom";
-import { bytes } from "./format";
+import { bytes, dropSummary } from "./format";
 import { vaultName } from "./state";
 
 let toast: HTMLElement | null = null;
@@ -42,7 +42,7 @@ function setHover(el: HTMLElement | null, count: number): void {
   if (el) {
     el.classList.add("drop-over");
     const name = vaultName(el.dataset.dropVault!);
-    el.append(h("div", { class: "drop-hint" }, `Drop to copy ${count} ${count === 1 ? "file" : "files"} into “${name}” — they upload with the next sync`));
+    el.append(h("div", { class: "drop-hint" }, `Drop to copy ${count} ${count === 1 ? "item" : "items"} into “${name}” — folders keep their content; everything uploads with the next sync`));
   }
 }
 
@@ -66,11 +66,7 @@ export async function installDropHandler(): Promise<void> {
     }
     const vault = target.dataset.dropVault!;
     try {
-      const out = await api.dropFiles(vault, p.paths, target.dataset.dropSub ?? null);
-      const renamed = out.filter((o, i) => o.split(/[\\/]/).pop() !== p.paths[i].split(/[\\/]/).pop()).length;
-      showToast(
-        `${out.length} ${out.length === 1 ? "file" : "files"} copied into “${vaultName(vault)}”${renamed ? ` (${renamed} renamed to keep both)` : ""}. Uploading with the next sync.`,
-        null, "ok");
+      showToast(dropSummary(await api.dropFiles(vault, p.paths, target.dataset.dropSub ?? null), vaultName(vault)), null, "ok");
     } catch (err) {
       showToast(errText(err), null, "error");
     }

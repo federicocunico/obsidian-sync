@@ -696,7 +696,8 @@ pub struct DropProgress {
     pub total: u64,
 }
 
-/// Copy dropped files into a vault's local folder (never overwriting), then sync it.
+/// Copy dropped files and folders into a vault's local folder (never overwriting), then sync
+/// it. The whole drop is checked first: on any refusal nothing is copied.
 #[tauri::command]
 pub async fn drop_files(
     app: AppHandle,
@@ -704,7 +705,7 @@ pub async fn drop_files(
     vault_id: String,
     files: Vec<String>,
     subfolder: Option<String>,
-) -> Res<Vec<String>> {
+) -> Res<library::DropOutcome> {
     let cfg = core.config();
     let v = cfg.vault(&vault_id).ok_or("Vault not found")?.clone();
     let kind = cfg.account(&v.account_id).ok_or("Account not found")?.kind;
@@ -718,36 +719,29 @@ pub async fn drop_files(
         }
         dest = dest.join(sub);
     }
-    // Refuse up front so nothing is half-copied when one file is too big.
-    for f in &files {
-        let len = std::fs::metadata(f).map(|m| m.len()).unwrap_or(0);
-        library::check_size(kind, len)?;
-    }
-    let mut out = vec![];
-    for f in files {
-        let (app2, vid, name) = (app.clone(), vault_id.clone(), f.clone());
-        let dest = dest.clone();
-        let res = tauri::async_runtime::spawn_blocking(move || {
-            let mut last = std::time::Instant::now() - std::time::Duration::from_secs(1);
-            library::copy_into(std::path::Path::new(&name), &dest, kind, |copied, total| {
-                if copied == total || last.elapsed() >= std::time::Duration::from_millis(200) {
-                    last = std::time::Instant::now();
-                    let _ = app2.emit(
-                        "drop://progress",
-                        DropProgress {
-                            vault_id: vid.clone(),
-                            file: name.clone(),
-                            copied,
-                            total,
-                        },
-                    );
-                }
-            })
+    let sources: Vec<std::path::PathBuf> = files.into_iter().map(Into::into).collect();
+    let vid = vault_id.clone();
+    let out = tauri::async_runtime::spawn_blocking(move || {
+        // Walk and check everything before the first byte is written.
+        let plan = library::plan_drop(&sources, &dest, kind)?;
+        let mut last = std::time::Instant::now() - std::time::Duration::from_secs(1);
+        library::run_drop(&plan, kind, |file, copied, total| {
+            if copied == total || last.elapsed() >= std::time::Duration::from_millis(200) {
+                last = std::time::Instant::now();
+                let _ = app.emit(
+                    "drop://progress",
+                    DropProgress {
+                        vault_id: vid.clone(),
+                        file: file.to_string_lossy().into_owned(),
+                        copied,
+                        total,
+                    },
+                );
+            }
         })
-        .await
-        .map_err(|e| e.to_string())??;
-        out.push(res.to_string_lossy().into_owned());
-    }
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     if let Some(c) = core.coord.get() {
         c.submit(Job::Sync(vault_id, SyncKind::Manual));
     }

@@ -98,9 +98,13 @@ Not synced, ever: Obsidian's window layout (`.obsidian/workspace.json`,
 
 ### Adding files
 
-Drag files from your computer onto a vault in the library to copy them in. They upload with the
-next sync, up to your provider's size limit (Dropbox 2 TB, OneDrive 250 GB, Google Drive 5 TB,
-MEGA no limit). A file that is too large is skipped and listed in the vault's warnings.
+Drag files and folders from your computer onto a vault in the library to copy them in. They
+upload with the next sync, up to your provider's size limit (Dropbox 2 TB, OneDrive 250 GB,
+Google Drive 5 TB, MEGA no limit). A folder keeps its content and subfolders, so a note and its
+`assets` folder of images arrive together. Nothing is ever overwritten: a folder that already
+exists in the vault receives the new files, and a file whose name is taken is kept as
+`name (2).ext`. The whole drop is checked first: if one file is too large or cannot be read,
+nothing is copied and the message names that file. Links inside a folder are not copied.
 
 ### Deleting a vault
 

@@ -392,6 +392,209 @@ pub fn copy_into(
     Ok(dest)
 }
 
+/// One dropped item that will be copied.
+#[derive(Debug)]
+enum DropEntry {
+    /// A file: its final name is chosen when copying (`free_name`).
+    File { src: PathBuf, size: u64 },
+    /// A folder copied into `target` (merged when it exists): every folder to create, and every
+    /// file with the folder it goes into.
+    Folder {
+        target: PathBuf,
+        /// `target` got a free name because a file already has the folder's name.
+        renamed: bool,
+        dirs: Vec<PathBuf>,
+        files: Vec<(PathBuf, PathBuf, u64)>,
+    },
+}
+
+/// A drop that passed every check (vault-browser spec: a drop is checked whole before copying).
+#[derive(Debug)]
+pub struct DropPlan {
+    dest: PathBuf,
+    entries: Vec<DropEntry>,
+    /// Bytes of all the files to copy.
+    pub total: u64,
+    /// Links and other entries that are neither file nor folder, not copied.
+    pub skipped: usize,
+}
+
+impl DropPlan {
+    pub fn file_count(&self) -> usize {
+        self.entries
+            .iter()
+            .map(|e| match e {
+                DropEntry::File { .. } => 1,
+                DropEntry::Folder { files, .. } => files.len(),
+            })
+            .sum()
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DropOutcome {
+    /// Final path of each dropped item that was copied, in drop order.
+    pub paths: Vec<String>,
+    /// Files copied, folders' contents included.
+    pub files: usize,
+    /// Dropped items that got a new name to keep both.
+    pub renamed: usize,
+    pub skipped: usize,
+}
+
+fn name_of(p: &Path) -> Result<String, String> {
+    p.file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .ok_or_else(|| format!("Invalid name: {}", p.display()))
+}
+
+/// The folder `name` inside `dir` for a dropped folder: the existing folder (merge), or a free
+/// name when a file already has that name.
+fn folder_target(dir: &Path, name: &str) -> PathBuf {
+    let p = dir.join(name);
+    if p.exists() && !p.is_dir() {
+        free_name(dir, name)
+    } else {
+        p
+    }
+}
+
+/// Walk the dropped `sources` and check all of them before anything is copied into `dest`:
+/// every item readable, every file within the provider limit, no folder copied into itself.
+pub fn plan_drop(sources: &[PathBuf], dest: &Path, kind: ProfileKind) -> Result<DropPlan, String> {
+    let mut plan = DropPlan {
+        dest: dest.to_path_buf(),
+        entries: vec![],
+        total: 0,
+        skipped: 0,
+    };
+    let read_meta = |p: &Path| {
+        std::fs::symlink_metadata(p).map_err(|e| format!("Cannot read {}: {e}", p.display()))
+    };
+    let size_ok =
+        |p: &Path, size: u64| check_size(kind, size).map_err(|e| format!("{}: {e}", p.display()));
+    for src in sources {
+        let meta = read_meta(src)?;
+        let ft = meta.file_type();
+        if ft.is_file() {
+            size_ok(src, meta.len())?;
+            plan.total += meta.len();
+            plan.entries.push(DropEntry::File {
+                src: src.clone(),
+                size: meta.len(),
+            });
+            continue;
+        }
+        if !ft.is_dir() {
+            plan.skipped += 1;
+            continue;
+        }
+        let name = name_of(src)?;
+        let target = folder_target(dest, &name);
+        // `target` may not exist yet: canonicalize its folder, which does, the same way as `src`.
+        let src_n = paths::normalize(&src.to_string_lossy())?;
+        let target_n = Path::new(&paths::normalize(&dest.to_string_lossy())?)
+            .join(target.file_name().unwrap_or_default())
+            .to_string_lossy()
+            .into_owned();
+        if is_inside(&target_n, &src_n) {
+            return Err(format!(
+                "The folder \"{name}\" cannot be copied into itself"
+            ));
+        }
+        let (mut dirs, mut files) = (vec![target.clone()], vec![]);
+        let mut stack = vec![(src.clone(), target.clone())];
+        while let Some((from, to)) = stack.pop() {
+            let rd = std::fs::read_dir(&from)
+                .map_err(|e| format!("Cannot read {}: {e}", from.display()))?;
+            let mut children: Vec<PathBuf> = rd
+                .map(|e| e.map(|e| e.path()))
+                .collect::<Result<_, _>>()
+                .map_err(|e| format!("Cannot read {}: {e}", from.display()))?;
+            children.sort();
+            for child in children {
+                let meta = read_meta(&child)?;
+                let ft = meta.file_type();
+                if ft.is_file() {
+                    size_ok(&child, meta.len())?;
+                    plan.total += meta.len();
+                    files.push((child, to.clone(), meta.len()));
+                } else if ft.is_dir() {
+                    let sub = folder_target(&to, &name_of(&child)?);
+                    dirs.push(sub.clone());
+                    stack.push((child, sub));
+                } else {
+                    plan.skipped += 1;
+                }
+            }
+        }
+        plan.entries.push(DropEntry::Folder {
+            renamed: target.file_name() != src.file_name(),
+            target,
+            dirs,
+            files,
+        });
+    }
+    Ok(plan)
+}
+
+/// Copy a checked drop, calling `progress(file, copied, total)` with bytes over the whole drop.
+/// Files never overwrite: a collision keeps both (`copy_into`).
+pub fn run_drop(
+    plan: &DropPlan,
+    kind: ProfileKind,
+    mut progress: impl FnMut(&Path, u64, u64),
+) -> Result<DropOutcome, String> {
+    let mut out = DropOutcome {
+        paths: vec![],
+        files: 0,
+        renamed: 0,
+        skipped: plan.skipped,
+    };
+    let mut done = 0u64;
+    let mut copy = |src: &Path, dir: &Path, size: u64, done: &mut u64| {
+        let base = *done;
+        let p = copy_into(src, dir, kind, |c, _| progress(src, base + c, plan.total))?;
+        if size == 0 {
+            progress(src, base, plan.total);
+        }
+        *done += size;
+        Ok::<_, String>(p)
+    };
+    for entry in &plan.entries {
+        match entry {
+            DropEntry::File { src, size } => {
+                let p = copy(src, &plan.dest, *size, &mut done)?;
+                if p.file_name() != src.file_name() {
+                    out.renamed += 1;
+                }
+                out.paths.push(p.to_string_lossy().into_owned());
+                out.files += 1;
+            }
+            DropEntry::Folder {
+                target,
+                renamed,
+                dirs,
+                files,
+            } => {
+                for d in dirs {
+                    std::fs::create_dir_all(d)
+                        .map_err(|e| format!("Cannot create {}: {e}", d.display()))?;
+                }
+                for (src, dir, size) in files {
+                    copy(src, dir, *size, &mut done)?;
+                    out.files += 1;
+                }
+                if *renamed {
+                    out.renamed += 1;
+                }
+                out.paths.push(target.to_string_lossy().into_owned());
+            }
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -716,5 +919,227 @@ mod tests {
             .file_name()
             .to_string_lossy()
             .contains("om-partial")));
+    }
+
+    fn write(p: &Path, content: &str) {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, content).unwrap();
+    }
+
+    /// Every path under `root`, relative, with `/` separators, folders ending in `/`.
+    fn tree(root: &Path) -> Vec<String> {
+        fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
+            for e in std::fs::read_dir(dir).unwrap() {
+                let p = e.unwrap().path();
+                let rel = p
+                    .strip_prefix(root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                if p.is_dir() {
+                    out.push(format!("{rel}/"));
+                    walk(root, &p, out);
+                } else {
+                    out.push(rel);
+                }
+            }
+        }
+        let mut out = vec![];
+        walk(root, root, &mut out);
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn drop_folder_keeps_structure_and_empty_folders() {
+        let src = tempfile::tempdir().unwrap();
+        let vault = tempfile::tempdir().unwrap();
+        write(&src.path().join("Campagna.md"), "note");
+        write(&src.path().join("assets/mappa.png"), "png!");
+        write(&src.path().join("assets/deep/x/stemma.png"), "s");
+        std::fs::create_dir_all(src.path().join("assets/bozze")).unwrap();
+        let sources = [src.path().join("Campagna.md"), src.path().join("assets")];
+        let plan = plan_drop(&sources, vault.path(), ProfileKind::DropboxOauth).unwrap();
+        assert_eq!(plan.total, 4 + 4 + 1);
+        assert_eq!(plan.file_count(), 3);
+        let mut seen = vec![];
+        let out = run_drop(&plan, ProfileKind::DropboxOauth, |_, done, total| {
+            seen.push((done, total))
+        })
+        .unwrap();
+        assert_eq!(
+            tree(vault.path()),
+            vec![
+                "Campagna.md",
+                "assets/",
+                "assets/bozze/",
+                "assets/deep/",
+                "assets/deep/x/",
+                "assets/deep/x/stemma.png",
+                "assets/mappa.png",
+            ]
+        );
+        assert_eq!(out.files, 3);
+        assert_eq!((out.skipped, out.renamed), (0, 0));
+        assert_eq!(
+            out.paths,
+            vec![
+                vault
+                    .path()
+                    .join("Campagna.md")
+                    .to_string_lossy()
+                    .to_string(),
+                vault.path().join("assets").to_string_lossy().to_string(),
+            ]
+        );
+        // Progress is cumulative over the whole drop.
+        assert_eq!(seen.last(), Some(&(9, 9)));
+        assert!(seen.windows(2).all(|w| w[0].0 <= w[1].0));
+    }
+
+    #[test]
+    fn drop_folder_merges_into_existing_folder() {
+        let src = tempfile::tempdir().unwrap();
+        let vault = tempfile::tempdir().unwrap();
+        write(&vault.path().join("assets/mappa.png"), "old");
+        write(&src.path().join("assets/mappa.png"), "new");
+        write(&src.path().join("assets/stemma.png"), "s");
+        // A file in the vault with the name of a dropped subfolder: the folder gets a free name.
+        write(&vault.path().join("assets/extra"), "file");
+        write(&src.path().join("assets/extra/a.md"), "a");
+        let plan = plan_drop(
+            &[src.path().join("assets")],
+            vault.path(),
+            ProfileKind::DropboxOauth,
+        )
+        .unwrap();
+        let out = run_drop(&plan, ProfileKind::DropboxOauth, |_, _, _| {}).unwrap();
+        assert_eq!(
+            tree(vault.path()),
+            vec![
+                "assets/",
+                "assets/extra",
+                "assets/extra (2)/",
+                "assets/extra (2)/a.md",
+                "assets/mappa (2).png",
+                "assets/mappa.png",
+                "assets/stemma.png",
+            ]
+        );
+        let read = |p: &str| std::fs::read_to_string(vault.path().join(p)).unwrap();
+        assert_eq!(read("assets/mappa.png"), "old");
+        assert_eq!(read("assets/mappa (2).png"), "new");
+        assert_eq!(out.files, 3);
+        // The top-level folder kept its name: merged, not renamed.
+        assert_eq!(out.renamed, 0);
+    }
+
+    #[test]
+    fn drop_renamed_top_level_file_is_counted() {
+        let src = tempfile::tempdir().unwrap();
+        let vault = tempfile::tempdir().unwrap();
+        write(&src.path().join("report.pdf"), "new");
+        write(&vault.path().join("report.pdf"), "old");
+        let plan = plan_drop(
+            &[src.path().join("report.pdf")],
+            vault.path(),
+            ProfileKind::DropboxOauth,
+        )
+        .unwrap();
+        let out = run_drop(&plan, ProfileKind::DropboxOauth, |_, _, _| {}).unwrap();
+        assert_eq!(out.renamed, 1);
+        assert_eq!(
+            out.paths,
+            vec![vault
+                .path()
+                .join("report (2).pdf")
+                .to_string_lossy()
+                .to_string()]
+        );
+        assert!(!tree(vault.path()).iter().any(|p| p.contains("om-partial")));
+    }
+
+    #[test]
+    fn drop_refused_whole_when_a_file_inside_is_too_big() {
+        let src = tempfile::tempdir().unwrap();
+        let vault = tempfile::tempdir().unwrap();
+        write(&src.path().join("notes.md"), "n");
+        let big = src.path().join("video/film.mkv");
+        std::fs::create_dir_all(big.parent().unwrap()).unwrap();
+        // Sparse on most file systems: only the length matters.
+        std::fs::File::create(&big)
+            .unwrap()
+            .set_len(300_000_000_000)
+            .unwrap();
+        let e = plan_drop(
+            &[src.path().join("notes.md"), src.path().join("video")],
+            vault.path(),
+            ProfileKind::OnedrivePersonal,
+        )
+        .unwrap_err();
+        assert!(e.contains("film.mkv"), "{e}");
+        assert!(e.contains("250 GB"), "{e}");
+        assert!(tree(vault.path()).is_empty());
+    }
+
+    #[test]
+    fn drop_refused_whole_when_an_item_is_missing() {
+        let src = tempfile::tempdir().unwrap();
+        let vault = tempfile::tempdir().unwrap();
+        write(&src.path().join("a.md"), "a");
+        let e = plan_drop(
+            &[src.path().join("a.md"), src.path().join("b.md")],
+            vault.path(),
+            ProfileKind::DropboxOauth,
+        )
+        .unwrap_err();
+        assert!(e.contains("b.md"), "{e}");
+        assert!(tree(vault.path()).is_empty());
+    }
+
+    #[test]
+    fn drop_refused_when_folder_would_go_into_itself() {
+        let root = tempfile::tempdir().unwrap();
+        let vault = root.path().join("Vault");
+        write(&vault.join("n.md"), "n");
+        write(&vault.join("sub/a.md"), "a");
+        for (src, dest) in [
+            (vault.clone(), vault.clone()),
+            (root.path().to_path_buf(), vault.clone()),
+            (vault.join("sub"), vault.clone()),
+            (vault.clone(), vault.join("sub")),
+        ] {
+            let e = plan_drop(std::slice::from_ref(&src), &dest, ProfileKind::DropboxOauth)
+                .unwrap_err();
+            assert!(e.contains("into itself"), "{src:?} -> {dest:?}: {e}");
+        }
+        assert_eq!(tree(&vault), vec!["n.md", "sub/", "sub/a.md"]);
+    }
+
+    #[test]
+    fn drop_skips_links_inside_folders() {
+        let src = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let vault = tempfile::tempdir().unwrap();
+        write(&src.path().join("progetti/piano.md"), "p");
+        write(&other.path().join("old.md"), "o");
+        let link = src.path().join("progetti/archivio");
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink(other.path(), &link).is_ok();
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_dir(other.path(), &link).is_ok();
+        if !made {
+            eprintln!("cannot create symlinks here (Windows without developer mode); skipping");
+            return;
+        }
+        let plan = plan_drop(
+            &[src.path().join("progetti")],
+            vault.path(),
+            ProfileKind::DropboxOauth,
+        )
+        .unwrap();
+        let out = run_drop(&plan, ProfileKind::DropboxOauth, |_, _, _| {}).unwrap();
+        assert_eq!(tree(vault.path()), vec!["progetti/", "progetti/piano.md"]);
+        assert_eq!((out.files, out.skipped), (1, 1));
     }
 }

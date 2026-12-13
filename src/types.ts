@@ -88,6 +88,8 @@ export interface ProviderDto { kind: ProfileKind; name: string; tier: "main" | "
 export interface RemoteEntry { name: string; path: string; is_dir: boolean; is_vault: boolean; size: number | null; modified: string | null }
 export interface LocalCheck { path: string; will_create: boolean; warning: string | null }
 export interface DropProgress { vault_id: string; file: string; copied: number; total: number }
+/** Result of a drop: final paths of the dropped items, files copied (folder contents included). */
+export interface DropOutcome { paths: string[]; files: number; renamed: number; skipped: number }
 
 export type Step = "config" | "connect" | "target" | "quota" | "write_probe";
 export type StepStatus = "running" | "passed" | "warning" | "not_reported" | "failed" | "not_run";

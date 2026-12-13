@@ -2,7 +2,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
-  Account, Boot, Config, DeleteReport, DeleteScope, CoordStatus, DropProgress, LocalCheck, OauthState, OpenResult, PreviewDto, Profile,
+  Account, Boot, Config, DeleteReport, DeleteScope, CoordStatus, DropOutcome, DropProgress, LocalCheck, OauthState, OpenResult, PreviewDto, Profile,
   ProfileKind, Progress, ProviderDto, RemoteEntry, RemoteTarget, RunSummary, SaveResult, StatusDto, StepResult,
   LibraryView, Theme, UpdateInfo, ValidationReport, Vault,
 } from "./types";
@@ -45,7 +45,7 @@ export const api = {
   // browser
   listRemote: (accountId: string, path: string | null) => invoke<RemoteEntry[]>("list_remote", { accountId, path }),
   dropFiles: (vaultId: string, files: string[], subfolder: string | null) =>
-    invoke<string[]>("drop_files", { vaultId, files, subfolder }),
+    invoke<DropOutcome>("drop_files", { vaultId, files, subfolder }),
   // sync
   previewResync: (vaultId: string) => invoke<PreviewDto>("preview_resync", { vaultId }),
   runResync: (vaultId: string) => invoke<RunSummary>("run_resync", { vaultId }),

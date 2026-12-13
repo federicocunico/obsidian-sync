@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  attentionText, bytes, crumbs, deleteButton, dropGroupAt, duration, entryDate, needsRecovery, openedVault, outcomeTone, parseExcludes, parseInterval,
+  attentionText, bytes, crumbs, deleteButton, dropGroupAt, dropSummary, duration, entryDate, needsRecovery, openedVault, outcomeTone, parseExcludes, parseInterval,
   parseRoute, progressFraction, providerLine, shortDate, summaryLine, vaultBadge,
 } from "./format";
 import type { CoordStatus, Profile, RemoteEntry, RunSummary, Vault, VaultStatus } from "./types";
@@ -134,5 +134,18 @@ describe("format", () => {
     expect(needsRecovery("NeedsResync")).toBe(true);
     expect(needsRecovery("TransientError")).toBe(false);
     expect(parseExcludes("*.pdf\n\n  Private/**  \r\n")).toEqual(["*.pdf", "Private/**"]);
+  });
+});
+
+describe("dropSummary", () => {
+  const out = (files: number, renamed = 0, skipped = 0) => ({ paths: [], files, renamed, skipped });
+  it("counts the files copied, folder contents included", () => {
+    expect(dropSummary(out(12), "DnD")).toBe("12 files copied into “DnD”. Uploading with the next sync.");
+    expect(dropSummary(out(1), "DnD")).toBe("1 file copied into “DnD”. Uploading with the next sync.");
+  });
+  it("mentions renamed items and skipped links", () => {
+    expect(dropSummary(out(2, 1), "DnD")).toBe("2 files copied into “DnD” (1 renamed to keep both). Uploading with the next sync.");
+    expect(dropSummary(out(1, 0, 1), "P")).toBe("1 file copied into “P” (1 link skipped). Uploading with the next sync.");
+    expect(dropSummary(out(3, 2, 2), "P")).toBe("3 files copied into “P” (2 renamed to keep both, 2 links skipped). Uploading with the next sync.");
   });
 });

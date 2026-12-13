@@ -1,5 +1,5 @@
 // Pure presentation helpers (unit-tested with Vitest).
-import type { Boot, CoordStatus, DeleteScope, Outcome, PauseReason, Profile, Progress, RemoteEntry, StepStatus, Vault, VaultStatus } from "./types";
+import type { Boot, CoordStatus, DeleteScope, DropOutcome, Outcome, PauseReason, Profile, Progress, RemoteEntry, StepStatus, Vault, VaultStatus } from "./types";
 import { S } from "./strings";
 
 export function bytes(n: number | null | undefined): string {
@@ -229,4 +229,13 @@ export function parseRoute(hash: string): ParsedRoute {
   if (r === "recovery") return { route: params.get("vault") ? "vault" : "library", params };
   if (r === "wizard") return { route: "welcome", params };
   return { route: (ROUTES as readonly string[]).includes(r) ? (r as Route) : "library", params };
+}
+
+/** Confirmation after a drop: files copied (folder contents included), renamed and skipped items. */
+export function dropSummary(out: DropOutcome, vault: string): string {
+  const notes = [
+    out.renamed ? `${out.renamed} renamed to keep both` : "",
+    out.skipped ? `${out.skipped} ${out.skipped === 1 ? "link" : "links"} skipped` : "",
+  ].filter(Boolean);
+  return `${out.files} ${out.files === 1 ? "file" : "files"} copied into “${vault}”${notes.length ? ` (${notes.join(", ")})` : ""}. Uploading with the next sync.`;
 }
