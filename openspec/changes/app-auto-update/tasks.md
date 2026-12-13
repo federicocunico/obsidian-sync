@@ -19,7 +19,7 @@ machines. No updater signing key or GitHub secret is needed (design D1).
   the draft when any installer lacks its checksum. The macOS-missing note and the "macOS ran and
   failed" error are unchanged. Verify: the step's `jq` logic run locally on a saved assets JSON
   with one `.sha256` removed exits non-zero and names the installer.
-- [ ] 1.3 **[USER]** Push a pre-release tag (`make release VERSION=X.Y.Z-1`; numeric
+- [x] 1.3 **[USER]** Push a pre-release tag (`make release VERSION=X.Y.Z-1`; numeric
   pre-releases do not reach `releases/latest`). Verify:
   - every installer in the release has a `.sha256`, and `sha256sum -c` passes on downloaded
     copies;
