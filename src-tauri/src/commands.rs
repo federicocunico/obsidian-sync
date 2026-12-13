@@ -61,7 +61,7 @@ pub struct StatusDto {
     pub app_version: String,
     pub engine_version: Option<String>,
     pub engine_error: Option<String>,
-    pub update_available: Option<crate::update_check::UpdateInfo>,
+    pub update: Option<crate::update_check::UpdateStatus>,
 }
 
 #[tauri::command]
@@ -72,7 +72,9 @@ pub fn get_status(app: AppHandle, core: Core<'_>) -> StatusDto {
         app_version: app.package_info().version.to_string(),
         engine_version: core.runner.version(),
         engine_error: core.runner.engine_error(),
-        update_available: core.update_available.lock().unwrap().clone(),
+        update: core
+            .updates
+            .status(core.config.read().unwrap().updates.auto_download),
     }
 }
 
@@ -957,22 +959,74 @@ pub async fn pick_key_file(app: AppHandle) -> Option<String> {
     rx.await.ok().flatten()
 }
 
-/// Open the installer download (or release page) of the available update in the browser.
+/// Open the release page (release notes) of the available update in the browser.
 #[tauri::command]
 pub fn open_update(app: AppHandle, core: Core<'_>) -> Res<()> {
-    let info = core
-        .update_available
-        .lock()
-        .unwrap()
-        .clone()
-        .ok_or("No update available")?;
-    let url = info.download_url.unwrap_or(info.page_url);
+    let url = core
+        .updates
+        .status(true)
+        .map(|s| s.info.page_url)
+        .unwrap_or_else(|| crate::update_check::RELEASES_PAGE.to_string());
     if !crate::update_check::is_allowed_url(&url) {
-        return Err("Unexpected download link".into());
+        return Err("Unexpected release link".into());
     }
     app.opener()
         .open_url(url, None::<&str>)
         .map_err(|e| e.to_string())
+}
+
+/// "Check for updates" (updater-ci spec): check now and explain the result.
+#[tauri::command]
+pub async fn check_update(
+    app: AppHandle,
+    core: Core<'_>,
+) -> Res<crate::update_check::UpdateCheckResult> {
+    Ok(crate::startup_flow::refresh_update(&app, core.inner()).await)
+}
+
+/// Download the installer of `version` in the background (progress through events).
+#[tauri::command]
+pub fn download_update(app: AppHandle, core: Core<'_>, version: String) -> Res<()> {
+    crate::startup_flow::start_update_download(&app, core.inner(), &version)
+}
+
+/// Pause the download: the partial file stays and the next download resumes from it.
+#[tauri::command]
+pub fn cancel_update_download(core: Core<'_>) {
+    core.updates.cancel_download();
+}
+
+/// "Restart to update": finish syncs, start the verified installer, exit.
+#[tauri::command]
+pub async fn install_update(app: AppHandle, core: Core<'_>, version: String) -> Res<()> {
+    crate::startup_flow::install_update(&app, core.inner(), &version).await
+}
+
+/// "Download updates automatically". Turning it on starts a pending download.
+#[tauri::command]
+pub async fn set_update_prefs(
+    app: AppHandle,
+    core: Core<'_>,
+    auto_download: bool,
+) -> Res<config::Config> {
+    let mut cfg = core.config();
+    cfg.updates.auto_download = auto_download;
+    core.persist(cfg, None).await?;
+    if let Some(s) = core.updates.status(auto_download) {
+        let idle = matches!(
+            s.phase,
+            crate::update_check::UpdatePhase::Available
+                | crate::update_check::UpdatePhase::Failed {
+                    cancelled: false,
+                    ..
+                }
+        );
+        if auto_download && idle && s.info.installer.is_some() && s.release_build {
+            let _ = crate::startup_flow::start_update_download(&app, core.inner(), &s.info.version);
+        }
+    }
+    crate::startup_flow::emit_update(&app, core.inner());
+    Ok(core.config())
 }
 
 #[tauri::command]

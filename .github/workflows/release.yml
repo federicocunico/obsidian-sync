@@ -82,7 +82,7 @@ jobs:
       contents: write
       actions: read # list this run's jobs
     steps:
-      - name: Publish the draft release (Windows required, macOS only if it got a runner)
+      - name: Gate the draft release (Windows required, macOS only if it got a runner)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -105,4 +105,46 @@ jobs:
 
           **No macOS build in this release** (no GitHub macOS runner was available). Mac users: keep the previous version."
           fi
-          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false
+
+      - name: Write and upload a .sha256 for each installer
+        # Hashes the assets as GitHub stores them: the served (dotted) names and the exact bytes
+        # users download. Format `<hex>  <name>` + LF, readable by `sha256sum -c`.
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -o pipefail
+          rm -rf dist && mkdir -p dist
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --dir dist \
+            --pattern '*.exe' --pattern '*.msi' --pattern '*.dmg'
+          cd dist
+          shopt -s nullglob
+          installers=(*.exe *.msi *.dmg)
+          if [ "${#installers[@]}" -eq 0 ]; then
+            echo "::error::No installer in the draft release: release not published."; exit 1
+          fi
+          for f in "${installers[@]}"; do
+            hex=$(sha256sum < "$f" | cut -d' ' -f1)
+            printf '%s  %s\n' "$hex" "$f" > "$f.sha256"
+            cat "$f.sha256"
+          done
+          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber ./*.sha256
+
+      - name: Check that every installer has its .sha256
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -o pipefail
+          missing=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json assets |
+            jq -r '[.assets[].name] as $names | $names[]
+              | select(test("\\.(exe|msi|dmg)$"))
+              | select((. + ".sha256") as $sum | any($names[]; . == $sum) | not)')
+          if [ -n "$missing" ]; then
+            while IFS= read -r f; do echo "::error::$f has no .sha256"; done <<< "$missing"
+            echo "::error::Release not published (still a draft)."; exit 1
+          fi
+          echo "Every installer has its .sha256."
+
+      - name: Publish the draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false

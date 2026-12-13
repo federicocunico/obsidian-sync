@@ -8,7 +8,7 @@ context: |
     or via OAuth user login (uses the user's own Drive/Google One quota).
   - Dropbox via OAuth user login.
   Every account must pass a step-by-step write/quota validation before use; failures are logged per step with cause.
-  Updates: no automatic install; the app checks GitHub Releases and shows a "new version" banner linking to the installer.
+  Updates: the app checks GitHub Releases, downloads the installer for this computer in the background, verifies it against the release's SHA-256, and installs it only when the user clicks "Restart to update" (no signing keys, no secrets).
   Browser login: each user brings their own OAuth client (Google: Desktop app, drive.file scope; never rclone's retiring shared client). No secrets are embedded in the app. Dropbox: user's own app or rclone's.
   CI/CD: GitHub Actions building native installers (.msi/.exe for Windows, .dmg for macOS) on git tag push.
   Key constraints:
@@ -18,7 +18,7 @@ context: |
   - Exclude volatile Obsidian files (.obsidian/workspace.json, .obsidian/workspace-mobile.json, .trash/, .DS_Store, Thumbs.db) by default.
 rules:
   proposal:
-    - Keep scope strictly desktop (Windows 10/11 and macOS Apple Silicon/Intel).
+    - Keep scope strictly desktop (Windows 10/11 x64 and macOS Apple Silicon only; never Intel macOS).
   specs:
     - Write behavioral requirements using Given/When/Then scenarios.
   design:

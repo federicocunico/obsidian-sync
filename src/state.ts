@@ -2,6 +2,7 @@
 import { api } from "./api";
 import { S } from "./strings";
 import type { Account, Config, LibraryView, Progress, StatusDto, Theme, Vault, VaultStatus } from "./types";
+import type { UpdateUi } from "./update";
 
 export interface Ctx {
   status: StatusDto;
@@ -9,19 +10,22 @@ export interface Ctx {
   accounts: Account[];
   /** Latest progress per vault (throttled events). */
   progress: Map<string, Progress>;
+  /** Update banner state for this session only (dismissed, last action error). */
+  updateUi: UpdateUi;
 }
 
 export const ctx: Ctx = {
   status: {
-    coord: null, boot: { stage: "starting" }, app_version: "", engine_version: null, engine_error: null, update_available: null,
+    coord: null, boot: { stage: "starting" }, app_version: "", engine_version: null, engine_error: null, update: null,
   },
   config: {
     schema_version: 2, accounts: [], vaults: [], last_used_vault: null,
     library: { layout: "grid", sort: { key: "name", desc: false }, groups: [] },
-    appearance: { theme: "system" },
+    appearance: { theme: "system" }, updates: { auto_download: true },
   },
   accounts: [],
   progress: new Map(),
+  updateUi: { dismissed: false, error: null },
 };
 
 export async function refreshStatus(): Promise<void> {

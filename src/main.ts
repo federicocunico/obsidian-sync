@@ -15,6 +15,7 @@ import { libraryView } from "./views/library";
 import { logsView } from "./views/logs";
 import { statusView } from "./views/status";
 import { vaultView } from "./views/vault";
+import { refreshUpdateBanners } from "./views/updatebanner";
 import { welcomeView } from "./views/welcome";
 import { installDropHandler } from "./drop";
 
@@ -127,10 +128,26 @@ void (async () => {
     if (current === "status") update();
     else location.hash = "#/status";
   });
-  await events.updateAvailable(async () => {
-    await refreshStatus();
+  // Updates: progress patches the stored status and redraws only the banner; the rest refresh.
+  const refreshUpdate = async () => {
+    await refreshStatus().catch(() => undefined);
     update();
+  };
+  await events.updateAvailable(refreshUpdate);
+  await events.updateProgress((p) => {
+    const u = ctx.status.update;
+    if (!u || u.info.version !== p.version) return;
+    const started = u.phase.phase !== "downloading";
+    u.phase = { phase: "downloading", done: p.done, total: p.total };
+    if (started) update();
+    else refreshUpdateBanners(update);
   });
+  await events.updateReady(async () => {
+    ctx.updateUi.error = null;
+    await refreshUpdate();
+  });
+  await events.updateFailed(refreshUpdate);
+  await events.updateInstalling(refreshUpdate);
   await events.profilesChanged(async () => {
     await refreshAll().catch(() => undefined);
     update();

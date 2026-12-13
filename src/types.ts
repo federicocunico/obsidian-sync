@@ -51,11 +51,32 @@ export type Boot =
   | { stage: "starting" } | { stage: "onboarding"; decision: BootDecision } | { stage: "syncing"; vault: string }
   | { stage: "decision"; vault: string; summary: RunSummary } | { stage: "launching" } | { stage: "resident" };
 
-export interface UpdateInfo { version: string; page_url: string; download_url: string | null; asset_name: string | null }
+// Updates (app-auto-update change, src-tauri/src/update_check.rs).
+export interface InstallerAsset { name: string; url: string; size: number; sha256: string }
+export type InstallKind = "nsis" | "msi" | "dmg";
+export interface UpdateInfo {
+  version: string; current: string; page_url: string; installer: InstallerAsset | null; install_kind: InstallKind | null;
+}
+export type UpdatePhase =
+  | { phase: "available" }
+  | { phase: "downloading"; done: number; total: number }
+  | { phase: "ready" }
+  | { phase: "failed"; message: string; cancelled: boolean }
+  | { phase: "installing" };
+export interface UpdateStatus { info: UpdateInfo; phase: UpdatePhase; auto_download: boolean; release_build: boolean }
+export type UpdateCheckResult =
+  | { result: "up_to_date"; current: string }
+  | { result: "available"; status: UpdateStatus }
+  | { result: "failed"; message: string };
+export interface UpdatePrefs { auto_download: boolean }
+/** `update://progress` payload (at most 4 per second). */
+export interface UpdateProgress { version: string; done: number; total: number }
+/** `update://failed` payload. */
+export interface UpdateFailed { version: string; message: string; cancelled: boolean }
 
 export interface StatusDto {
   coord: CoordStatus | null; boot: Boot; app_version: string; engine_version: string | null;
-  engine_error: string | null; update_available: UpdateInfo | null;
+  engine_error: string | null; update: UpdateStatus | null;
 }
 
 export interface RemoteTarget { folder_id: string | null; path: string }
@@ -81,7 +102,7 @@ export type Theme = "system" | "light" | "dark";
 
 export interface Config {
   schema_version: number; accounts: Profile[]; vaults: Vault[]; last_used_vault: string | null; library: LibraryView;
-  appearance: { theme: Theme };
+  appearance: { theme: Theme }; updates: UpdatePrefs;
 }
 
 export interface ProviderDto { kind: ProfileKind; name: string; tier: "main" | "advanced" | "experimental"; one_click: boolean; warning: string | null }

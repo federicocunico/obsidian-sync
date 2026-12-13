@@ -1,9 +1,10 @@
 // Demo mode (project-docs spec): the UI in a normal browser with fictional data and no backend.
 // Loaded by main.ts only in the Vite dev server with `?demo`; never part of a release build.
-// `?shot=<name>` puts a screen into the state a README screenshot needs.
+// `?shot=<name>` puts a screen into the state a README screenshot needs; `?update=downloading|ready|available`
+// shows the update banner in that state.
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
-import type { Config, LibraryView, Theme } from "../types";
-import { DEMO_MARKER, demoData, type DemoData } from "./fixtures";
+import type { Config, LibraryView, Theme, UpdateCheckResult } from "../types";
+import { DEMO_MARKER, demoData, demoUpdate, type DemoData } from "./fixtures";
 
 /** Answers one IPC command from the demo data (exported for tests). */
 export function demoHandler(data: DemoData): (cmd: string, args?: Record<string, unknown>) => unknown {
@@ -30,6 +31,22 @@ export function demoHandler(data: DemoData): (cmd: string, args?: Record<string,
       case "set_theme":
         data.config = { ...cfg(), appearance: { theme: args.theme as Theme } };
         return cfg();
+      case "set_update_prefs": {
+        const on = Boolean(args.autoDownload);
+        data.config = { ...cfg(), updates: { auto_download: on } };
+        if (data.status.update) data.status.update = { ...data.status.update, auto_download: on };
+        return null;
+      }
+      case "check_update": {
+        const u = data.status.update;
+        const r: UpdateCheckResult = u
+          ? { result: "available", status: u }
+          : { result: "up_to_date", current: data.status.app_version };
+        return r;
+      }
+      case "cancel_update_download":
+        if (data.status.update) data.status.update = { ...data.status.update, phase: { phase: "failed", message: "", cancelled: true } };
+        return null;
       default:
         return null;
     }
@@ -68,6 +85,8 @@ export async function installDemo(): Promise<void> {
   if (params.get("layout") === "list") data.config.library.layout = "list";
   const theme = params.get("theme");
   if (theme === "light" || theme === "dark") data.config.appearance.theme = theme;
+  const update = params.get("update");
+  if (update === "available" || update === "downloading" || update === "ready") data.status.update = demoUpdate(update);
   mockWindows("main");
   const handle = demoHandler(data);
   mockIPC((cmd, payload) => handle(cmd, (payload ?? {}) as Record<string, unknown>), { shouldMockEvents: true });

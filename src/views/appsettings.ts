@@ -1,15 +1,62 @@
-// App settings and About: versions, update banner, unofficial notice, privacy, quit.
+// App settings and About: versions, update banner and preferences, unofficial notice, privacy, quit.
 import { api, errText } from "../api";
 import { banner, brandMark, button, clear, h } from "../dom";
 import type { View } from "../main";
-import { applyTheme, ctx } from "../state";
+import { applyTheme, ctx, refreshStatus } from "../state";
 import { S } from "../strings";
-import type { Theme } from "../types";
+import type { Theme, UpdateCheckResult } from "../types";
+import { checkResultText, manualUpdateCheck, saveAutoDownload } from "../update";
+import { updateBanner } from "./updatebanner";
 
 const THEMES: [Theme, string][] = [["system", "System"], ["light", "Light"], ["dark", "Dark"]];
 
 export function appSettingsView(root: HTMLElement): View {
   let themeError: string | null = null;
+  let checking = false;
+  let checkResult: UpdateCheckResult | null = null;
+  let prefsError: string | null = null;
+
+  async function checkNow() {
+    checking = true;
+    checkResult = null;
+    render();
+    const r = await manualUpdateCheck(ctx.updateUi, api.checkUpdate);
+    if (r.result === "available") ctx.status.update = r.status;
+    else if (r.result === "up_to_date") ctx.status.update = null;
+    checking = false;
+    checkResult = r;
+    render();
+    root.querySelector<HTMLElement>("#update-check")?.focus();
+  }
+
+  async function setAuto(on: boolean) {
+    prefsError = null;
+    const r = await saveAutoDownload(ctx.config, on, api.setUpdatePrefs);
+    ctx.config = r.config;
+    prefsError = r.error ? S.update.prefsFailed(r.error) : null;
+    // The banner's "Download" depends on the backend's copy of the preference.
+    await refreshStatus().catch(() => undefined);
+    render();
+  }
+
+  function updatesCard(): HTMLElement {
+    const result = checkResult ? checkResultText(checkResult) : null;
+    return h("section", { class: "card" },
+      h("h2", {}, S.update.card),
+      h("label", { class: "row nowrap" },
+        h("input", {
+          type: "checkbox", id: "update-auto", checked: ctx.config.updates?.auto_download ?? true,
+          onchange: (e: Event) => void setAuto((e.target as HTMLInputElement).checked),
+        }),
+        h("span", {}, S.update.auto)),
+      h("p", { class: "muted small" }, S.update.autoHint),
+      prefsError ? h("p", { class: "field-error small", role: "alert" }, prefsError) : null,
+      h("div", { class: "row" },
+        h("button", { type: "button", id: "update-check", disabled: checking, onclick: () => void checkNow() },
+          checking ? S.update.checking : S.update.check),
+        h("p", { class: result?.tone === "error" ? "field-error small" : result ? "small" : "muted small", role: "status" },
+          result ? result.text : S.update.daily)));
+  }
 
   /** Applied at once, then saved; restored with an error line if saving fails. */
   async function chooseTheme(t: Theme) {
@@ -52,7 +99,6 @@ export function appSettingsView(root: HTMLElement): View {
 
   function render() {
     const st = ctx.status;
-    const up = st.update_available;
     clear(root,
       h("div", { class: "page-head" }, h("div", { class: "grow" }, h("h1", {}, "Settings"))),
       h("section", { class: "card about" },
@@ -64,10 +110,9 @@ export function appSettingsView(root: HTMLElement): View {
         h("div", { class: "row" },
           button("Privacy", () => void api.openExternal("privacy"), "link"),
           button("Install guide", () => void api.openExternal("readme_install"), "link"))),
-      up ? banner("info", S.update.available(up.version), " ",
-        button(up.download_url ? S.update.download : S.update.page, () => void api.openUpdate(), "small"),
-        h("div", { class: "small" }, S.update.howto)) : h("p", { class: "muted small" }, "You have the latest version (checked daily)."),
+      updateBanner(render),
       st.engine_error ? banner("error", st.engine_error) : null,
+      updatesCard(),
       appearanceCard(),
       h("section", { class: "card" },
         h("h2", {}, "Per-vault settings"),

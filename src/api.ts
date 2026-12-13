@@ -4,7 +4,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   Account, Boot, Config, DeleteReport, DeleteScope, CoordStatus, DropOutcome, DropProgress, LocalCheck, OauthState, OpenResult, PreviewDto, Profile,
   ProfileKind, Progress, ProviderDto, RemoteEntry, RemoteTarget, RunSummary, SaveResult, StatusDto, StepResult,
-  LibraryView, Theme, UpdateInfo, ValidationReport, Vault,
+  LibraryView, Theme, UpdateCheckResult, UpdateFailed, UpdateProgress, UpdateStatus, ValidationReport, Vault,
 } from "./types";
 
 export interface VaultSettingsInput { name?: string; local_path?: string; interval_min?: number; closed_interval_min?: number; extra_excludes?: string[] }
@@ -60,7 +60,15 @@ export const api = {
   openLogDir: () => invoke<void>("open_log_dir"),
   pickFolder: () => invoke<string | null>("pick_folder"),
   pickKeyFile: () => invoke<string | null>("pick_key_file"),
+  // updates: progress and outcome of a download arrive as `update://…` events
+  /** Opens the release page (release notes). */
   openUpdate: () => invoke<void>("open_update"),
+  checkUpdate: () => invoke<UpdateCheckResult>("check_update"),
+  downloadUpdate: (version: string) => invoke<void>("download_update", { version }),
+  cancelUpdateDownload: () => invoke<void>("cancel_update_download"),
+  /** Finishes syncs, starts the installer and exits; rejects when the file is no longer valid. */
+  installUpdate: (version: string) => invoke<void>("install_update", { version }),
+  setUpdatePrefs: (autoDownload: boolean) => invoke<void>("set_update_prefs", { autoDownload }),
   openExternal: (which: "obsidian_download" | "readme_accounts" | "readme_install" | "privacy") =>
     invoke<void>("open_external", { which }),
   prelaunchAction: (action: "retry" | "open_anyway", vaultId: string) => invoke<void>("prelaunch_action", { action, vaultId }),
@@ -80,7 +88,12 @@ export const events = {
   runFinished: (f: (vault: string | null, s: RunSummary) => void) =>
     listen<[string | null, RunSummary]>("run://finished", (e) => f(e.payload[0], e.payload[1])),
   guidance: (f: (r: OpenResult) => void) => listen<OpenResult>("obsidian://guidance", (e) => f(e.payload)),
-  updateAvailable: (f: (u: UpdateInfo) => void) => listen<UpdateInfo>("update://available", (e) => f(e.payload)),
+  updateAvailable: (f: (u: UpdateStatus) => void) => listen<UpdateStatus>("update://available", (e) => f(e.payload)),
+  updateProgress: (f: (p: UpdateProgress) => void) => listen<UpdateProgress>("update://progress", (e) => f(e.payload)),
+  updateReady: (f: (u: { version: string }) => void) => listen<{ version: string }>("update://ready", (e) => f(e.payload)),
+  updateFailed: (f: (u: UpdateFailed) => void) => listen<UpdateFailed>("update://failed", (e) => f(e.payload)),
+  updateInstalling: (f: (u: { version: string }) => void) =>
+    listen<{ version: string }>("update://installing", (e) => f(e.payload)),
   dropProgress: (f: (p: DropProgress) => void) => listen<DropProgress>("drop://progress", (e) => f(e.payload)),
   profilesChanged: (f: () => void) => listen<null>("profiles://changed", () => f()),
 };

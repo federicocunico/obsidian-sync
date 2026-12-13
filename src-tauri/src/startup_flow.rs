@@ -15,7 +15,11 @@ use crate::obsidian::{monitor, registry};
 use crate::startup::{self, BootDecision, VaultInit};
 use crate::sync::coordinator::{self, CoordEvent, Hooks, Job, JobResult, SyncKind, SystemClock};
 use crate::sync::engine::EngineExecutor;
-use crate::{notify, tray, update_check};
+use crate::update_check::{
+    self, DownloadError, InstallKind, NextStep, UpdateCheckResult, UpdateFailed, UpdatePhase,
+    UpdateProgress, UpdateVersion,
+};
+use crate::{notify, tray};
 
 pub const QUIT_BUDGET: Duration = Duration::from_secs(60);
 
@@ -220,33 +224,288 @@ fn on_coord_event(app: &AppHandle, ev: CoordEvent) {
     }
 }
 
-/// Check GitHub for a newer release now and then once a day. Never blocks syncing and never
-/// installs anything: a newer version only shows a banner (and one notification).
+// ---- In-app updates (updater-ci spec) ------------------------------------------------------
+
+fn updates_dir(core: &AppCore) -> std::path::PathBuf {
+    core.paths.data_dir.join(update_check::DIR)
+}
+
+fn auto_download(core: &AppCore) -> bool {
+    core.config.read().unwrap().updates.auto_download
+}
+
+/// Send the current update state to the UI.
+pub fn emit_update(app: &AppHandle, core: &AppCore) {
+    if let Some(s) = core.updates.status(auto_download(core)) {
+        let _ = app.emit("update://available", s);
+    }
+}
+
+/// One system notification per version: when it is ready to install with automatic download,
+/// when it is found otherwise.
+fn notify_update(app: &AppHandle, core: &AppCore, version: &str, ready: bool) {
+    if !core.updates.should_notify(version) {
+        return;
+    }
+    let (title, body) = if ready {
+        (
+            "Update ready",
+            format!("Version {version} of Obsidian Manager is ready to install."),
+        )
+    } else {
+        (
+            "Update available",
+            format!("Version {version} of Obsidian Manager is available."),
+        )
+    };
+    let _ = app.notification().builder().title(title).body(body).show();
+}
+
+/// Check GitHub now and act on the answer: mark an already downloaded installer ready, start
+/// the download (automatic download on), or only announce the version.
+pub async fn refresh_update(app: &AppHandle, core: &Arc<AppCore>) -> UpdateCheckResult {
+    let current = app.package_info().version.to_string();
+    let info = match update_check::check(&current, InstallKind::detect()).await {
+        Err(message) => return UpdateCheckResult::Failed { message },
+        Ok(None) => {
+            core.updates.found(None);
+            return UpdateCheckResult::UpToDate { current };
+        }
+        Ok(Some(info)) => info,
+    };
+    log::info!("update available: {}", info.version);
+    let version = info.version.clone();
+    let installer = info.installer.clone();
+    core.updates.found(Some(info));
+    let phase = core.updates.phase();
+    let busy = matches!(
+        phase,
+        Some(UpdatePhase::Downloading { .. } | UpdatePhase::Installing)
+    );
+    if !busy {
+        let dir = updates_dir(core);
+        let already = match installer {
+            Some(inst) => tauri::async_runtime::spawn_blocking(move || {
+                update_check::is_downloaded(&dir, &inst)
+            })
+            .await
+            .unwrap_or(false),
+            None => false,
+        };
+        let auto = auto_download(core);
+        match update_check::next_step(
+            auto,
+            core.updates
+                .info(&version)
+                .is_some_and(|i| i.installer.is_some()),
+            already,
+            update_check::RELEASE_BUILD,
+        ) {
+            NextStep::MarkReady => {
+                core.updates.set_phase(&version, UpdatePhase::Ready);
+                if auto {
+                    notify_update(app, core, &version, true);
+                }
+            }
+            NextStep::Download => {
+                if let Err(e) = start_update_download(app, core, &version) {
+                    log::warn!("update download not started: {e}");
+                }
+            }
+            NextStep::Announce => notify_update(app, core, &version, false),
+        }
+    }
+    emit_update(app, core);
+    match core.updates.status(auto_download(core)) {
+        Some(status) => UpdateCheckResult::Available { status },
+        None => UpdateCheckResult::UpToDate { current },
+    }
+}
+
+/// Download the installer of `version` in the background. Progress and outcome reach the UI
+/// as `update://progress`, `update://ready` and `update://failed`.
+pub fn start_update_download(
+    app: &AppHandle,
+    core: &Arc<AppCore>,
+    version: &str,
+) -> Result<(), String> {
+    if !update_check::RELEASE_BUILD {
+        return Err("Updates are installed only in release builds".into());
+    }
+    let info = core
+        .updates
+        .info(version)
+        .ok_or("Check for updates again")?;
+    let inst = info.installer.ok_or("No installer for this computer")?;
+    if !update_check::allowed_download_url(&inst.url) {
+        return Err("Unexpected download link".into());
+    }
+    if !core.updates.begin_download() {
+        return Err("The update is already downloading".into());
+    }
+    core.updates.set_phase(
+        version,
+        UpdatePhase::Downloading {
+            done: 0,
+            total: inst.size,
+        },
+    );
+    emit_update(app, core);
+    let (app, core, version) = (app.clone(), core.clone(), version.to_string());
+    tauri::async_runtime::spawn(async move {
+        let cancel = core.updates.cancel_flag();
+        let dest = updates_dir(&core).join(&inst.name);
+        let mut last = std::time::Instant::now() - Duration::from_secs(1);
+        let mut progress = |done: u64| {
+            if last.elapsed() >= update_check::PROGRESS_EVERY || done >= inst.size {
+                last = std::time::Instant::now();
+                let total = inst.size;
+                core.updates
+                    .set_phase(&version, UpdatePhase::Downloading { done, total });
+                let _ = app.emit(
+                    "update://progress",
+                    UpdateProgress {
+                        version: version.clone(),
+                        done,
+                        total,
+                    },
+                );
+            }
+        };
+        let res = match update_check::client(None) {
+            Err(e) => Err(DownloadError::Failed(e)),
+            Ok(client) => {
+                update_check::download(
+                    &client,
+                    &inst.url,
+                    &dest,
+                    inst.size,
+                    &inst.sha256,
+                    &update_check::BACKOFF,
+                    &cancel,
+                    &mut progress,
+                )
+                .await
+            }
+        };
+        match res {
+            Ok(()) => {
+                log::info!("update {version} downloaded and verified");
+                core.updates.set_phase(&version, UpdatePhase::Ready);
+                let _ = app.emit(
+                    "update://ready",
+                    UpdateVersion {
+                        version: version.clone(),
+                    },
+                );
+                if auto_download(&core) {
+                    notify_update(&app, &core, &version, true);
+                }
+            }
+            Err(e) => {
+                let cancelled = e == DownloadError::Cancelled;
+                let message = e.message();
+                log::warn!("update {version}: {message}");
+                core.updates.set_phase(
+                    &version,
+                    UpdatePhase::Failed {
+                        message: message.clone(),
+                        cancelled,
+                    },
+                );
+                let _ = app.emit(
+                    "update://failed",
+                    UpdateFailed {
+                        version: version.clone(),
+                        message,
+                        cancelled,
+                    },
+                );
+            }
+        }
+        core.updates.end_download();
+    });
+    Ok(())
+}
+
+/// "Restart to update": verify the downloaded installer again, finish the work as on Quit,
+/// start the installer and exit. If the installer cannot start, the app keeps running.
+pub async fn install_update(
+    app: &AppHandle,
+    core: &Arc<AppCore>,
+    version: &str,
+) -> Result<(), String> {
+    if !update_check::RELEASE_BUILD {
+        return Err("Updates are installed only in release builds".into());
+    }
+    let info = core
+        .updates
+        .info(version)
+        .ok_or("Check for updates again")?;
+    let inst = info.installer.ok_or("No installer for this computer")?;
+    let kind = info.install_kind.ok_or("No installer for this computer")?;
+    if core.updates.phase() != Some(UpdatePhase::Ready) {
+        return Err("The update is not downloaded yet".into());
+    }
+    let dir = updates_dir(core);
+    let file = dir.join(&inst.name);
+    let ok = {
+        let inst = inst.clone();
+        tauri::async_runtime::spawn_blocking(move || update_check::is_downloaded(&dir, &inst))
+            .await
+            .unwrap_or(false)
+    };
+    if !ok {
+        let _ = std::fs::remove_file(&file);
+        core.updates.set_phase(version, UpdatePhase::Available);
+        emit_update(app, core);
+        return Err("The downloaded update is damaged and was deleted: download it again".into());
+    }
+    core.updates.set_phase(version, UpdatePhase::Installing);
+    let _ = app.emit(
+        "update://installing",
+        UpdateVersion {
+            version: version.to_string(),
+        },
+    );
+    log::info!("installing update {version}: finishing work first");
+    finish_work(app).await;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    if let Err(e) = update_check::launch(&update_check::launch_command(kind, &file, &exe)) {
+        log::error!("{e}");
+        if let Some(c) = core.coord.get() {
+            c.resume();
+        }
+        core.updates.set_phase(version, UpdatePhase::Ready);
+        emit_update(app, core);
+        return Err(e);
+    }
+    log::info!("update installer started, exiting");
+    // Reply to the UI first, then exit (through RunEvent::Exit).
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(400));
+        handle.exit(0);
+    });
+    Ok(())
+}
+
+/// Check GitHub for a newer release now and then once a day, after deleting installers of the
+/// installed or older versions. Never blocks syncing.
 pub fn spawn_update_checks(app: AppHandle, core: Arc<AppCore>) {
     tauri::async_runtime::spawn(async move {
         let current = app.package_info().version.to_string();
-        let mut notified: Option<String> = None;
+        let dir = updates_dir(&core);
+        let removed =
+            tauri::async_runtime::spawn_blocking(move || update_check::cleanup(&dir, &current))
+                .await
+                .unwrap_or(0);
+        if removed > 0 {
+            log::info!("deleted {removed} installer(s) of installed versions");
+        }
         loop {
-            match update_check::check(&current).await {
-                Ok(Some(info)) => {
-                    log::info!("update available: {}", info.version);
-                    if notified.as_deref() != Some(info.version.as_str()) {
-                        let _ = app
-                            .notification()
-                            .builder()
-                            .title("Update available")
-                            .body(format!(
-                                "Version {} of Obsidian Manager is available.",
-                                info.version
-                            ))
-                            .show();
-                        notified = Some(info.version.clone());
-                    }
-                    *core.update_available.lock().unwrap() = Some(info.clone());
-                    let _ = app.emit("update://available", info);
-                }
-                Ok(None) => {}
-                Err(e) => log::warn!("update check failed: {e}"),
+            if let UpdateCheckResult::Failed { message } = refresh_update(&app, &core).await {
+                log::warn!("update check failed: {message}");
             }
             tokio::time::sleep(update_check::RECHECK_EVERY).await;
         }
@@ -493,11 +752,19 @@ pub fn on_tray_menu(app: &AppHandle, id: &str) {
 /// Quit semantics (tray-ui spec): final sync if Obsidian runs, wait ≤ 60 s for an active run
 /// ("Finishing sync…"), terminate after the timeout, log, exit.
 pub async fn quit(app: AppHandle) {
+    finish_work(&app).await;
+    log::info!("exiting");
+    app.exit(0);
+}
+
+/// Quit semantics without the exit (tray Quit and "Restart to update"): running syncs finish
+/// within the quit budget, a final sync runs when Obsidian is open, OAuth is cancelled.
+pub async fn finish_work(app: &AppHandle) {
     let core = app.state::<Arc<AppCore>>().inner().clone();
     if let Some(c) = core.coord.get() {
         let st = c.status();
         if st.running.is_some() {
-            show_route(&app, "#/status");
+            show_route(app, "#/status");
         }
         log::info!(
             "quit requested (running: {:?}, obsidian: {})",
@@ -510,9 +777,7 @@ pub async fn quit(app: AppHandle) {
     }
     if let Some(oauth) = core.oauth.lock().unwrap().as_ref() {
         oauth.cancel(Duration::from_secs(1));
-    }
-    log::info!("exiting");
-    app.exit(0);
+    };
 }
 
 #[cfg(test)]

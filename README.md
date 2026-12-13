@@ -143,10 +143,21 @@ keep syncing.
 
 ### Updates
 
-The app checks for a new version at start and once a day. When there is one, it shows
-**Version X is available** with a **Download installer** button. Quit the app from its icon
-next to the clock, run the new installer, and start it again: your settings, accounts and
-vaults are kept. Nothing is installed without you.
+The app checks for a new version at start and once a day, and downloads it in the background.
+The download is checked against the fingerprint (SHA-256) published with the release; a file
+that does not match is deleted and never run. When it is ready, a banner says **Version X is
+ready** and you get one notification. Nothing is installed without you:
+
+- Click **Restart to update**. The app first finishes a running sync ("Finishing sync…"), then
+  installs the new version. Your settings, accounts and vaults are kept.
+  - **Windows:** the installer runs on its own and starts the app again. If you installed the
+    `.msi`, Windows asks for permission first.
+  - **Mac:** the new `.dmg` opens: drag **Obsidian Manager** to **Applications** and replace the
+    old one, then start it.
+- **Later** hides the banner until the next start. **Release notes** opens what changed.
+- To download only when you choose, open **Settings → Updates** and turn off **Download
+  updates automatically**: the banner then has a **Download** button. **Check for updates**
+  checks now.
 
 ### Quitting
 
@@ -376,18 +387,22 @@ make release VERSION=0.3.0    # or: git tag v0.3.0 && git push origin v0.3.0
 - The workflow writes the tag's version into `package.json`, `src-tauri/Cargo.toml` and
   `src-tauri/tauri.conf.json` before building (`scripts/stamp-version.mjs`), so the files in the
   repository need no bump.
-- Tags must be `vX.Y.Z`, or `vX.Y.Z-N` for a pre-release (ignored by the in-app update banner);
+- Tags must be `vX.Y.Z`, or `vX.Y.Z-N` for a pre-release (ignored by the in-app updates);
   other tags fail before anything is built.
 - It builds the Windows (`.msi`, `.exe`) and macOS Apple Silicon (`.dmg`) installers into a draft
   release and publishes it when the Windows build succeeded and the macOS build either succeeded
   or never got a runner. GitHub's Apple Silicon runners are often unavailable: the release then
   goes out without the `.dmg`, with a note (re-run the macOS job and upload its `.dmg`, or cut
   the next release). A macOS build that ran and failed blocks the release.
+- Before publishing, it adds a `<installer>.sha256` file for every installer; the app downloads
+  an update only when its checksum matches. A release where an installer lacks its `.sha256`
+  stays a draft.
 - In CI the macOS tests are in the best-effort **CI macOS** workflow (cancelled, not failed,
   when no runner shows up within 10 minutes); **CI** (Windows) is the required check. A run is
   green only when the run's conclusion is success. Repository rules: [AGENTS.md](AGENTS.md).
 - No repository secret is needed (only the automatic `GITHUB_TOKEN`): the app contains no OAuth
-  secret and no update-signing key. Installed apps notice the new version within a day.
+  secret and no update-signing key. Installed apps notice the new version within a day and
+  download it in the background.
 
 ### App registrations (Dropbox and Microsoft)
 

@@ -247,6 +247,8 @@ enum Msg {
     Retire(VaultId, oneshot::Sender<bool>),
     Unretire(VaultId),
     ConfigChanged,
+    /// Undo a finished quit: the update installer could not be started, the app keeps running.
+    Resume,
     Quit {
         final_sync: bool,
         budget: Duration,
@@ -309,6 +311,10 @@ impl CoordinatorHandle {
     /// The library or a vault's settings changed: reload vaults and fingerprints.
     pub fn config_changed(&self) {
         let _ = self.tx.send(Msg::ConfigChanged);
+    }
+    /// Undo `quit` after it resolved (the app did not exit after all): scheduling restarts.
+    pub fn resume(&self) {
+        let _ = self.tx.send(Msg::Resume);
     }
     pub fn cancel_current(&self) {
         let _ = self.tx.send(Msg::Cancel);
@@ -588,6 +594,11 @@ impl<E: Executor, C: Clock> Inner<E, C> {
             }
             Msg::ConfigChanged => {
                 self.reload_vaults();
+                self.publish();
+            }
+            Msg::Resume => {
+                self.quitting = false;
+                self.quit_reply = None;
                 self.publish();
             }
             Msg::Cancel => {
@@ -1569,6 +1580,23 @@ mod tests {
         r.h.set_obsidian_running(true);
         r.h.quit(true, Duration::from_secs(60)).await;
         assert_eq!(r.fake.log(), vec!["start final:v", "end final:v"]);
+    }
+
+    #[tokio::test]
+    async fn resume_after_quit_accepts_jobs_again() {
+        let r = rig(true, initialized_state());
+        r.h.quit(false, Duration::from_secs(60)).await;
+        assert_eq!(
+            r.h.request(sync("v", SyncKind::Manual)).await,
+            JobResult::Rejected(Rejection::ShuttingDown)
+        );
+        r.h.resume();
+        settle().await;
+        assert!(!r.h.status().quitting);
+        assert!(matches!(
+            r.h.request(sync("v", SyncKind::Manual)).await,
+            JobResult::Run(_)
+        ));
     }
 
     #[tokio::test]

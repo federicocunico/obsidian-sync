@@ -8,11 +8,11 @@ import {
 } from "../format";
 import type { View } from "../main";
 import { accountById, ctx, go, orderedVaults } from "../state";
-import { S } from "../strings";
 import type { Group, LibraryView, SortKey, Vault } from "../types";
 import { deleteVaultDialog } from "./deletedialog";
 import type { Dialog } from "./opendialog";
 import { obsidianGuidance } from "./status";
+import { updateBanner } from "./updatebanner";
 
 const SORT_LABELS: Record<SortKey, string> = {
   name: "Name", added: "Date added", last_success: "Last successful sync", provider: "Provider",
@@ -353,7 +353,6 @@ export function libraryView(root: HTMLElement): View {
     if (drag) return;
     const vaults = orderedVaults();
     const noAccount = ctx.accounts.length === 0;
-    const up = ctx.status.update_available;
     const groups = view().groups;
     let body: (HTMLElement | null)[];
     if (!groups.length) {
@@ -377,9 +376,7 @@ export function libraryView(root: HTMLElement): View {
       ];
     }
     clear(root,
-      up ? banner("info", S.update.available(up.version), " ",
-        button(up.download_url ? S.update.download : S.update.page, () => void api.openUpdate(), "small"),
-        h("div", { class: "small" }, S.update.howto)) : null,
+      updateBanner(render),
       ctx.status.engine_error ? banner("error", ctx.status.engine_error) : null,
       h("div", { class: "page-head" },
         h("div", { class: "grow" },

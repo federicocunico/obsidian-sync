@@ -1,7 +1,7 @@
 // Fictional demo data for README screenshots (project-docs spec). Every name, email and path
 // here is invented. Dates are relative to "now" so labels like "Synced 14:32" stay realistic.
 import type {
-  Account, Config, CoordStatus, ProviderDto, RemoteEntry, RunSummary, StatusDto, Vault, VaultStatus,
+  Account, Config, CoordStatus, ProviderDto, RemoteEntry, RunSummary, StatusDto, UpdateStatus, Vault, VaultStatus,
 } from "../types";
 
 /** Marker string: a production build must not contain it (checked after `npm run build`). */
@@ -49,7 +49,7 @@ export function demoData(now = new Date()): DemoData {
       layout: "grid", sort: { key: "name", desc: false },
       groups: [{ id: "work", name: "Work & study", collapsed: false }, { id: "home", name: "Home", collapsed: false }],
     },
-    appearance: { theme: "system" },
+    appearance: { theme: "system" }, updates: { auto_download: true },
   };
   const profile = (id: string, kind: Account["kind"], label: string, identity: string, names: string[]): Account => ({
     id, kind, label, identity, client_email: null, shared_drive_id: null, custom_client: false,
@@ -93,7 +93,7 @@ export function demoData(now = new Date()): DemoData {
     ],
   };
   const status: StatusDto = {
-    coord, boot: { stage: "resident" }, app_version: "0.3.0", engine_version: "1.71.2", engine_error: null, update_available: null,
+    coord, boot: { stage: "resident" }, app_version: "0.3.0", engine_version: "1.71.2", engine_error: null, update: null,
   };
   const providers: ProviderDto[] = [
     { kind: "dropbox_oauth", name: "Dropbox", tier: "main", one_click: true, warning: null },
@@ -113,4 +113,25 @@ export function demoData(now = new Date()): DemoData {
     ],
   };
   return { config, accounts, status, providers, runs, remote };
+}
+
+export type DemoUpdate = "available" | "downloading" | "ready";
+
+/** Update banner states for screenshots (`?update=downloading|ready|available`). */
+export function demoUpdate(kind: DemoUpdate): UpdateStatus {
+  const size = 31_457_280;
+  const phase: UpdateStatus["phase"] = kind === "downloading"
+    ? { phase: "downloading", done: 12_582_912, total: size }
+    : { phase: kind };
+  return {
+    info: {
+      version: "0.4.0", current: "0.3.0", page_url: "https://github.com/example/obsidian-manager/releases/tag/v0.4.0",
+      installer: {
+        name: "Obsidian.Manager_0.4.0_x64-setup.exe", size, sha256: "0".repeat(64),
+        url: "https://github.com/example/obsidian-manager/releases/download/v0.4.0/Obsidian.Manager_0.4.0_x64-setup.exe",
+      },
+      install_kind: "nsis",
+    },
+    phase, auto_download: kind !== "available", release_build: true,
+  };
 }

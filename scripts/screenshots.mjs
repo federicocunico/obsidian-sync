@@ -22,6 +22,8 @@ export const SHOTS = [
   ["delete", "#/vault?vault=archive", "theme=light&shot=delete", [1100, 760]],
   ["welcome", "#/welcome", "theme=light", [1100, 820]],
   ["library-dark", "#/library", "theme=dark", [1100, 720]],
+  ["update-downloading", "#/library", "theme=light&update=downloading", [1100, 720]],
+  ["update-ready", "#/settings", "theme=light&update=ready", [1100, 820]],
 ];
 
 function candidates() {

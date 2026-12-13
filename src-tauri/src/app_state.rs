@@ -45,8 +45,8 @@ pub struct AppCore {
     pub coord: OnceLock<CoordinatorHandle>,
     pub boot: Mutex<Boot>,
     pub oauth: Mutex<Option<CancelHandle>>,
-    /// A newer release found on GitHub (shown as a banner; the user installs it).
-    pub update_available: Mutex<Option<crate::update_check::UpdateInfo>>,
+    /// A newer release found on GitHub and its download (updater-ci spec).
+    pub updates: crate::update_check::Updates,
     /// Route the window should show once it has loaded.
     pub pending_route: Mutex<Option<String>>,
     /// Tests and debug end-to-end runs only (`OM_E2E_REMOTE_ROOT`): accounts become aliases
@@ -67,7 +67,7 @@ impl AppCore {
             coord: OnceLock::new(),
             boot: Mutex::new(Boot::Starting),
             oauth: Mutex::new(None),
-            update_available: Mutex::new(None),
+            updates: Default::default(),
             pending_route: Mutex::new(None),
             delete_cancelled: Mutex::new(Default::default()),
             test_remote_root: if cfg!(debug_assertions) {

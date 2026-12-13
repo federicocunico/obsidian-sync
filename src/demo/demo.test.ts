@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Config, RemoteEntry, StatusDto } from "../types";
-import { demoData } from "./fixtures";
+import { updateBannerModel } from "../update";
+import { demoData, demoUpdate } from "./fixtures";
 import { demoHandler } from "./index";
 
 describe("demo mode", () => {
@@ -25,8 +26,20 @@ describe("demo mode", () => {
     expect((handle("get_config") as Config).appearance.theme).toBe("dark");
   });
 
+  it("has update banner states for the screenshots", () => {
+    const data = demoData(now);
+    const handle = demoHandler(data);
+    expect(handle("check_update")).toEqual({ result: "up_to_date", current: "0.3.0" });
+    data.status.update = demoUpdate("downloading");
+    const banner = updateBannerModel((handle("get_status") as StatusDto).update, { dismissed: false, error: null });
+    expect(banner?.progress?.label).toBe("40% · 12 of 30 MB");
+    expect(updateBannerModel(demoUpdate("ready"), { dismissed: false, error: null })?.actions).toEqual(["install", "later", "notes"]);
+    handle("set_update_prefs", { autoDownload: false });
+    expect((handle("get_config") as Config).updates.auto_download).toBe(false);
+  });
+
   it("uses only fictional identities", () => {
-    const text = JSON.stringify(demoData(now));
+    const text = JSON.stringify({ ...demoData(now), update: demoUpdate("ready") });
     for (const email of text.match(/[\w.+-]+@[\w.-]+/g) ?? []) expect(email).toMatch(/@example\.com$/);
     expect(text).not.toMatch(/feder|cunico/i);
   });

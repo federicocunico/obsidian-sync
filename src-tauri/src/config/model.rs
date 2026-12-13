@@ -30,6 +30,9 @@ pub struct Config {
     /// Light/dark theme choice (appearance spec).
     #[serde(default)]
     pub appearance: Appearance,
+    /// In-app updates (updater-ci spec).
+    #[serde(default)]
+    pub updates: UpdatePrefs,
 }
 
 impl Default for Config {
@@ -41,6 +44,27 @@ impl Default for Config {
             last_used_vault: None,
             library: LibraryView::default(),
             appearance: Appearance::default(),
+            updates: UpdatePrefs::default(),
+        }
+    }
+}
+
+/// Update preferences (updater-ci spec). Settings written before the feature download
+/// updates automatically.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdatePrefs {
+    #[serde(default = "yes")]
+    pub auto_download: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for UpdatePrefs {
+    fn default() -> Self {
+        Self {
+            auto_download: true,
         }
     }
 }
@@ -515,6 +539,19 @@ mod tests {
             name: name.into(),
             collapsed: false,
         }
+    }
+
+    #[test]
+    fn update_prefs_default_on_and_round_trip() {
+        let c: Config = serde_json::from_str(r#"{"schema_version":2}"#).unwrap();
+        assert!(c.updates.auto_download);
+        let c: Config = serde_json::from_str(r#"{"schema_version":2,"updates":{}}"#).unwrap();
+        assert!(c.updates.auto_download);
+        let mut c = Config::default();
+        assert!(c.updates.auto_download);
+        c.updates.auto_download = false;
+        let back: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert!(!back.updates.auto_download);
     }
 
     #[test]
