@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::accounts::profiles;
-use crate::config::{paths, Config, ProfileKind, Vault, DEFAULT_INTERVAL_MIN};
+use crate::config::{paths, Config, Profile, ProfileKind, Vault, DEFAULT_INTERVAL_MIN};
 
 /// Characters refused in vault names (reserved on Windows, or path separators).
 const BAD_NAME_CHARS: &[char] = &['/', '\\', ':', '*', '?', '"', '<', '>', '|'];
@@ -67,6 +67,9 @@ pub fn check_local_folder(
     except: Option<&str>,
 ) -> Result<LocalCheck, String> {
     let path = paths::normalize(input)?;
+    if let Some(e) = unsafe_vault_folder(Path::new(&path), home_dir().as_deref()) {
+        return Err(e);
+    }
     for v in cfg.vaults.iter().filter(|v| Some(v.id.as_str()) != except) {
         // Normalize the stored path the same way (symlinks such as macOS /var → /private/var
         // resolve once the folder exists).
@@ -139,6 +142,67 @@ pub struct AddVaultInput {
     pub create: bool,
 }
 
+/// Whether two connected accounts reach the same cloud storage: the same account, the same
+/// OneDrive drive, or the same Dropbox user (vault-library spec: same cloud account connected
+/// twice). Providers that report no identity (Google Drive, MEGA) only match themselves.
+fn same_cloud_account(a: &Profile, b: &Profile) -> bool {
+    if a.id == b.id {
+        return true;
+    }
+    if a.kind != b.kind {
+        return false;
+    }
+    match a.kind {
+        ProfileKind::OnedrivePersonal => a.drive_id.is_some() && a.drive_id == b.drive_id,
+        ProfileKind::DropboxOauth => match (&a.identity, &b.identity) {
+            (Some(x), Some(y)) => x.eq_ignore_ascii_case(y),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// Comparison key of a remote folder: NFC and lowercase, since Dropbox and OneDrive ignore case
+/// (on Drive, folders differing only by case are refused too: design D13).
+fn remote_key(p: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    p.trim_matches('/').nfc().collect::<String>().to_lowercase()
+}
+
+/// Refuse a remote folder that is, contains, or lies inside another vault's folder on the same
+/// cloud storage (vault-library spec: vault entries).
+fn check_remote_overlap(cfg: &Config, acc: &Profile, remote_path: &str) -> Result<(), String> {
+    let new = remote_key(remote_path);
+    for v in &cfg.vaults {
+        let Some(other_acc) = cfg.account(&v.account_id) else {
+            continue;
+        };
+        if !same_cloud_account(acc, other_acc) {
+            continue;
+        }
+        let other = remote_key(&v.remote_path);
+        if new == other {
+            return Err(format!(
+                "This folder is already in the library as \"{}\"",
+                v.name
+            ));
+        }
+        if new.starts_with(&format!("{other}/")) {
+            return Err(format!(
+                "This folder is inside the vault \"{}\". Vaults cannot be nested.",
+                v.name
+            ));
+        }
+        if other.starts_with(&format!("{new}/")) {
+            return Err(format!(
+                "This folder contains the vault \"{}\". Vaults cannot be nested.",
+                v.name
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Add a vault to the library. `remote_path` must lie under the account's vault root.
 pub fn add_vault(
     cfg: &mut Config,
@@ -153,16 +217,7 @@ pub fn add_vault(
     if remote_path.is_empty() || !profiles::is_under(&acc.root.path, &remote_path) {
         return Err("The vault must be inside the account's vault folder".into());
     }
-    if let Some(v) = cfg
-        .vaults
-        .iter()
-        .find(|v| v.account_id == account_id && v.remote_path == remote_path)
-    {
-        return Err(format!(
-            "This folder is already in the library as \"{}\"",
-            v.name
-        ));
-    }
+    check_remote_overlap(cfg, acc, &remote_path)?;
     let vault = Vault {
         id: profiles::new_id(),
         name,
@@ -210,6 +265,37 @@ pub fn protected_reason(path: &Path, home: Option<&Path>) -> Option<String> {
             if p == norm(&h.join(special)) {
                 return Some(format!("The {special} folder cannot be deleted"));
             }
+        }
+    }
+    None
+}
+
+/// Why `path` cannot be a vault's local folder, if it cannot: the home folder or a folder that
+/// contains it, or the root of a drive or volume (vault-library spec: unsafe local folders).
+pub fn unsafe_vault_folder(path: &Path, home: Option<&Path>) -> Option<String> {
+    const MSG: &str =
+        "Choose a dedicated folder for the vault, not your home folder or the root of a drive";
+    let norm = |p: &Path| {
+        let p =
+            paths::normalize(&p.to_string_lossy()).unwrap_or_else(|_| p.to_string_lossy().into());
+        let s = p.replace('\\', "/").trim_end_matches('/').to_string();
+        if crate::obsidian::registry::CASE_INSENSITIVE {
+            s.to_lowercase()
+        } else {
+            s
+        }
+    };
+    if path.parent().is_none() {
+        return Some(MSG.into());
+    }
+    // A mounted volume's root on macOS.
+    if cfg!(target_os = "macos") && path.parent() == Some(Path::new("/Volumes")) {
+        return Some(MSG.into());
+    }
+    if let Some(h) = home {
+        let (p, hs) = (norm(path), norm(h));
+        if hs == p || hs.starts_with(&format!("{p}/")) {
+            return Some(MSG.into());
         }
     }
     None
@@ -665,6 +751,133 @@ mod tests {
         assert!(cfg.vault("old").unwrap().added_at.is_some());
         // Nothing left to fill.
         assert!(!backfill_added_at(&mut cfg, |id| dir.join(id)));
+    }
+
+    fn profile(
+        id: &str,
+        kind: ProfileKind,
+        identity: Option<&str>,
+        drive: Option<&str>,
+    ) -> Profile {
+        let mut p = cfg_with_account().accounts.remove(0);
+        p.id = id.into();
+        p.kind = kind;
+        p.identity = identity.map(String::from);
+        p.drive_id = drive.map(String::from);
+        p
+    }
+
+    #[test]
+    fn remote_folders_cannot_overlap() {
+        let d = tempfile::tempdir().unwrap();
+        let mut cfg = cfg_with_account();
+        let mut n = 0;
+        let mut add = |cfg: &mut Config, acc: &str, path: &str| {
+            n += 1;
+            add_vault(
+                cfg,
+                acc,
+                path,
+                &format!("V{n}"),
+                &local(&d.path().join(n.to_string())),
+            )
+        };
+        add(&mut cfg, "a", "Obsidian/Work/Notes").unwrap();
+        // Parent, same folder (case, NFC), child.
+        assert!(add(&mut cfg, "a", "Obsidian/Work")
+            .unwrap_err()
+            .contains("contains the vault"));
+        assert!(add(&mut cfg, "a", "Obsidian/work/notes")
+            .unwrap_err()
+            .contains("already in the library"));
+        assert!(add(&mut cfg, "a", "Obsidian/Work/Notes/Sub")
+            .unwrap_err()
+            .contains("inside the vault"));
+        add(&mut cfg, "a", "Obsidian/Café").unwrap();
+        assert!(add(&mut cfg, "a", "Obsidian/Cafe\u{301}").is_err());
+        // Siblings and look-alike prefixes are fine.
+        add(&mut cfg, "a", "Obsidian/Work/Notes2").unwrap();
+        add(&mut cfg, "a", "Obsidian/Personal").unwrap();
+    }
+
+    #[test]
+    fn same_cloud_account_connected_twice() {
+        let d = tempfile::tempdir().unwrap();
+        let mut cfg = cfg_with_account();
+        cfg.accounts[0].identity = Some("me@example.com".into());
+        cfg.accounts.push(profile(
+            "b",
+            ProfileKind::DropboxOauth,
+            Some("ME@example.com"),
+            None,
+        ));
+        cfg.accounts
+            .push(profile("c", ProfileKind::DropboxOauth, None, None));
+        add_vault(
+            &mut cfg,
+            "a",
+            "Obsidian/Lavoro",
+            "Lavoro",
+            &local(&d.path().join("1")),
+        )
+        .unwrap();
+        // Same Dropbox user through another account: refused.
+        assert!(add_vault(
+            &mut cfg,
+            "b",
+            "Obsidian/Lavoro",
+            "L2",
+            &local(&d.path().join("2"))
+        )
+        .is_err());
+        // No identity reported: the cross-account check is skipped.
+        add_vault(
+            &mut cfg,
+            "c",
+            "Obsidian/Lavoro",
+            "L3",
+            &local(&d.path().join("3")),
+        )
+        .unwrap();
+        // OneDrive: matched by drive id.
+        let od = |id: &str, drive: &str| {
+            profile(id, ProfileKind::OnedrivePersonal, Some("Name"), Some(drive))
+        };
+        let (x, y, z) = (od("x", "D1"), od("y", "D1"), od("z", "D2"));
+        assert!(same_cloud_account(&x, &y));
+        assert!(!same_cloud_account(&x, &z));
+        // Different providers never match.
+        assert!(!same_cloud_account(&cfg.accounts[0], &x));
+    }
+
+    #[test]
+    fn unsafe_local_folders_are_refused() {
+        let (home, root) = if cfg!(windows) {
+            (PathBuf::from(r"C:\Users\me"), PathBuf::from(r"C:\"))
+        } else {
+            (PathBuf::from("/Users/me"), PathBuf::from("/"))
+        };
+        let h = Some(home.as_path());
+        assert!(unsafe_vault_folder(&root, h).is_some());
+        assert!(unsafe_vault_folder(&home, h).is_some());
+        assert!(unsafe_vault_folder(home.parent().unwrap(), h).is_some());
+        assert_eq!(
+            unsafe_vault_folder(&home.join("Documents").join("Vault"), h),
+            None
+        );
+        if cfg!(target_os = "macos") {
+            assert!(unsafe_vault_folder(Path::new("/Volumes/USB"), h).is_some());
+            assert_eq!(
+                unsafe_vault_folder(Path::new("/Volumes/USB/Vault"), h),
+                None
+            );
+        }
+        // Through check_local_folder: the real home folder is refused.
+        if let Some(real) = home_dir() {
+            let e =
+                check_local_folder(&Config::default(), &real.to_string_lossy(), None).unwrap_err();
+            assert!(e.contains("dedicated folder"), "{e}");
+        }
     }
 
     #[test]

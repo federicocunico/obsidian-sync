@@ -34,13 +34,13 @@
 
 ## 6. Vault library checks (D13)
 
-- [ ] 6.1 In `add_vault`, refuse equal, nested or case/NFC-equal remote folders on the same account, with a message naming the other vault. Verify `library.rs` tests for parent, child, case-only and NFC-only cases, and that distinct siblings are still accepted.
-- [ ] 6.2 Fetch `rclone config userinfo` at account connection/validation where the backend supports it, store `user_identity`, and extend 6.1's check across accounts with the same identity. Record which backends support it in the fixtures README (design Open Question). Verify with a test on two accounts sharing an identity, and a test where a missing identity skips the cross-account check.
-- [ ] 6.3 In `check_local_folder`, refuse the home folder, drive roots and `/Volumes/<name>`. Verify tests per platform (`cfg`-gated) and the error text in the onboarding/new-vault UI.
+- [x] 6.1 In `add_vault`, refuse equal, nested or case/NFC-equal remote folders on the same account, with a message naming the other vault. Verify `library.rs` tests for parent, child, case-only and NFC-only cases, and that distinct siblings are still accepted.
+- [x] 6.2 Extend 6.1's check across accounts on the same cloud storage, using what login already stores: same OneDrive `drive_id`, or same Dropbox `identity` (email, ignoring case); Drive and MEGA report none, so the cross-account check is skipped for them. Verify with a test on two accounts sharing an identity, and a test where a missing identity skips the cross-account check.
+- [x] 6.3 In `check_local_folder`, refuse the home folder, drive roots and `/Volumes/<name>`. Verify tests per platform (`cfg`-gated) and the error text in the onboarding/new-vault UI.
 
 ## 7. Obsidian registry (D18)
 
-- [ ] 7.1 Make `registry::same()` canonicalize existing paths (`dunce` on Windows), apply NFC, and lowercase only on case-insensitive filesystems. Route `is_open_in`, `check` and `without_vault` through it. Verify tests: a symlinked parent on Unix (open vault detected, deletion gate refuses), an NFD path not registered twice, and Windows drive-letter case.
+- [x] 7.1 Make `registry::same()` canonicalize existing paths (`dunce` on Windows), apply NFC, and lowercase only on case-insensitive filesystems. Route `is_open_in`, `check` and `without_vault` through it. Verify tests: a symlinked parent on Unix (open vault detected, deletion gate refuses), an NFD path not registered twice, and Windows drive-letter case.
 
 ## 8. Process lifecycle (D14, D15, D16)
 

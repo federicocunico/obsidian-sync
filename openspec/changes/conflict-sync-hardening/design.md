@@ -143,10 +143,10 @@ Alternative: run `rclone lsf -R` on the remote after each sync. That is a second
 - The filters file is generated from that version, so the md5 of existing vaults' filters, and so their bisync baselines, do not change.
 
 ### D13. Library checks for remote folders
-`add_vault` compares the new `remote_path` with each vault of the same account, and also of any account with the same `user_identity`. Both sides are normalized: trimmed of `/`, NFC, lowercased. The vault is refused when the paths are equal, or when one is a `/`-prefix of the other.
+`add_vault` compares the new `remote_path` with each vault of the same account, and also of any account on the same cloud storage (see below). Both sides are normalized: trimmed of `/`, NFC, lowercased. The vault is refused when the paths are equal, or when one is a `/`-prefix of the other.
 
 - **Lowercasing on every provider, Drive included.** Drive is case-sensitive, so two folders differing only by case would be refused there too. This is an accepted false refusal: such vault pairs are rare and would collide on Windows and macOS anyway.
-- **`user_identity`:** `rclone config userinfo remote:`, when the backend supports it (Dropbox, OneDrive). It is stored on the account at connection or validation. Where the backend does not support it, that cross-account check is skipped.
+- **Same cloud account:** decided from what login already stores, no extra call: the same account, the same OneDrive `drive_id`, or the same Dropbox `identity` (the account email, compared ignoring case). Google Drive and MEGA report no identity at login, so for them the cross-account check is skipped.
 
 `check_local_folder` refuses:
 - the home folder (`dirs::home_dir`);
@@ -202,7 +202,3 @@ The coordinator stores `fp_at_start` with the running job, from `hooks.fingerpri
 - `runs/index.json`: read as before; the cap applies at the next append.
 - Old run entries with copy paths from before v0.4.1 are shown as stored. The D2 prune drops them from the unresolved list when they do not exist on disk.
 - Rollback: older versions ignore the new state fields (serde defaults), so downgrading is safe.
-
-## Open Questions
-
-- Which backends answer `rclone config userinfo` with a stable id at rclone v1.76 (Dropbox and OneDrive expected; Drive and MEGA to be checked)? This only decides where the D13 cross-account check applies; the check is skipped where it is unsupported.

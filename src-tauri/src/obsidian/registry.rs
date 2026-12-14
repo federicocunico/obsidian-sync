@@ -107,15 +107,23 @@ impl RegistrySource for FileRegistry {
     }
 }
 
-/// Compare normalized paths: case-insensitive on Windows and macOS, exact elsewhere.
+/// Compare two paths to the same folder (obsidian-launcher spec): symbolic links and aliases
+/// resolved when the folder exists, then lexically normalized and NFC (macOS file names are
+/// often NFD), and case-insensitive only on case-insensitive filesystems (Windows, macOS).
 pub fn same(a: &str, b: &str, case_insensitive: bool) -> bool {
+    use unicode_normalization::UnicodeNormalization;
     let norm = |s: &str| {
-        let style = if s.contains('\\') || s.get(1..2) == Some(":") {
+        // `dunce` keeps Windows paths free of the `\\?\` prefix that canonicalize adds.
+        let resolved = dunce::canonicalize(s)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| s.to_string());
+        let style = if resolved.contains('\\') || resolved.get(1..2) == Some(":") {
             paths::Style::Windows
         } else {
             paths::Style::Posix
         };
-        paths::normalize_lexical(s, style).unwrap_or_else(|_| s.to_string())
+        let lexical = paths::normalize_lexical(&resolved, style).unwrap_or(resolved);
+        lexical.nfc().collect::<String>()
     };
     let (x, y) = (norm(a), norm(b));
     if case_insensitive {
@@ -376,5 +384,40 @@ mod tests {
             2,
             "no duplicate"
         );
+    }
+
+    /// A vault opened in Obsidian through a symbolic link is the same vault as its resolved
+    /// path (obsidian-launcher spec).
+    #[test]
+    #[cfg(unix)]
+    fn same_resolves_symlinks() {
+        let d = tempfile::tempdir().unwrap();
+        let real = d.path().join("real");
+        std::fs::create_dir_all(real.join("Lavoro")).unwrap();
+        let link = d.path().join("Documents");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let via_link = link.join("Lavoro").to_string_lossy().into_owned();
+        let resolved = std::fs::canonicalize(real.join("Lavoro")).unwrap();
+        let resolved = resolved.to_string_lossy();
+        assert!(same(&via_link, &resolved, false));
+        let json = format!(r#"{{"vaults":{{"a":{{"path":{via_link:?},"open":true}}}}}}"#);
+        assert_eq!(is_open_in(&json, &resolved), Some(true));
+        assert!(is_registered_in(&json, &resolved, false));
+        assert!(without_vault(&json, &resolved).is_some());
+    }
+
+    #[test]
+    fn same_ignores_unicode_normalization() {
+        let nfd = "/Users/me/Cafe\u{301}";
+        let nfc = "/Users/me/Café";
+        assert!(same(nfd, nfc, false));
+        let json = format!(r#"{{"vaults":{{"a":{{"path":"{nfd}"}}}}}}"#);
+        assert!(is_registered_in(&json, nfc, true));
+    }
+
+    #[test]
+    fn same_windows_drive_letter_case() {
+        assert!(same(r"C:\Users\me\Vault", r"c:\users\ME\Vault\", true));
+        assert!(!same(r"C:\Users\me\Vault", r"C:\Users\me\Other", true));
     }
 }
