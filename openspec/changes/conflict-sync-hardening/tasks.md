@@ -58,7 +58,7 @@
 
 ## 10. Integration
 
-- [ ] 10.1 Run `make check` and verify it passes. Push and verify that the **run** conclusion of both `ci.yml` (Windows) and `ci-macos.yml` is success (`make ci-status`).
+- [x] 10.1 Run `make check` and verify it passes. Push and verify that the **run** conclusion of both `ci.yml` (Windows) and `ci-macos.yml` is success (`make ci-status`).
 - [ ] 10.2 Manual check on macOS and Windows with a real Dropbox vault. Verify that a conflict on `Meeting - 2026-12-14.md` is notified, opens the vault view on click, stays listed after the next successful run, and clears after the copies are deleted.
 
 ## Workflow follow-up
