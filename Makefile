@@ -28,7 +28,11 @@ VERSION_ARG := $(if $(APP_VERSION),--config '{"version":"$(APP_VERSION)"}',)
 TAURI := npx tauri
 INSTALLERS := installers
 
-.PHONY: help setup deps rclone dev build installer screenshots checkcheck-rust check-frontend test \
+# `make installer` deletes the Rust build outputs (src-tauri/target, several GB) once the
+# installers are copied out. Keep them for faster rebuilds: make installer KEEP_TARGET=1
+KEEP_TARGET ?=
+
+.PHONY: help setup deps rclone dev build installer screenshots check check-rust check-frontend test \
         fmt clean ci-status ci-watch ci-logs release-status release
 
 help: ## Show this help
@@ -59,7 +63,7 @@ build: setup ## Release build of the app for the local platform, no installer
 	$(TAURI) build --target $(TARGET) --no-bundle $(VERSION_ARG)
 	@echo "Binary in src-tauri/target/$(TARGET)/release/"
 
-installer: setup ## Installers for the local platform, copied to installers/ (macOS: .dmg, Windows: .exe + .msi)
+installer: setup ## Installers for the local platform, copied to installers/ (macOS: .dmg, Windows: .exe + .msi), then frees src-tauri/target
 	@test -n "$(BUNDLES)" || { echo "No installer for $(TARGET): releases are macOS arm64 and Windows x64 only."; exit 1; }
 	rm -rf $(BUNDLE)
 	@# A mounted "Obsidian Manager" volume (a previous .dmg) makes the dmg step fail with "Resource busy".
@@ -67,6 +71,11 @@ installer: setup ## Installers for the local platform, copied to installers/ (ma
 	$(TAURI) build --target $(TARGET) --bundles $(BUNDLES) $(VERSION_ARG)
 	@rm -rf $(INSTALLERS) && mkdir -p $(INSTALLERS)
 	@find $(BUNDLE) -maxdepth 2 -type f \( -name '*.dmg' -o -name '*.exe' -o -name '*.msi' \) -exec cp {} $(INSTALLERS)/ \;
+	@test -n "$$(ls -A $(INSTALLERS))" || { echo "No installer found in $(BUNDLE)"; exit 1; }
+	@if [ -z "$(KEEP_TARGET)" ]; then \
+	  echo "Removing build outputs ($$(du -sh src-tauri/target 2>/dev/null | cut -f1) in src-tauri/target, dist/)"; \
+	  rm -rf src-tauri/target dist; \
+	fi
 	@echo "Installers in $(INSTALLERS)/:"; ls -1 $(INSTALLERS)
 
 screenshots: deps ## Regenerate the README screenshots (docs/screenshots/) from the demo mode, with Edge or Chrome

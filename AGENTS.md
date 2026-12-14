@@ -18,8 +18,9 @@
 ## Local workflow
 
 - `make help` lists the targets: `make check` runs the CI checks, `make installer` builds the
-  local installers into `installers/` (git-ignored, emptied first), `make release VERSION=X.Y.Z`
-  tags a release.
+  local installers into `installers/` (git-ignored, emptied first) and then deletes
+  `src-tauri/target` and `dist/` to free disk space (`KEEP_TARGET=1` keeps them),
+  `make release VERSION=X.Y.Z` tags a release.
 - Local builds (`make dev`, `make build`, `make installer`) take the app version from the latest
   `vX.Y.Z` tag, not from the manifests (the release workflow stamps the tag's version only in CI).
   Override with `APP_VERSION=…`.

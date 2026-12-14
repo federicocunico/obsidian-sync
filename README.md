@@ -307,7 +307,7 @@ The `Makefile` wraps everything; `make help` lists the targets:
 |---|---|
 | `make dev` | Run the app with hot reload |
 | `make build` | Release build for this machine, no installer |
-| `make installer` | `.dmg` (macOS) or `.exe`/`.msi` (Windows) into `installers/` (git-ignored, emptied first) |
+| `make installer` | `.dmg` (macOS) or `.exe`/`.msi` (Windows) into `installers/` (git-ignored, emptied first), then deletes the Rust build outputs in `src-tauri/target` (several GB; `KEEP_TARGET=1` keeps them) |
 | `make check` | The CI checks |
 | `make screenshots` | Regenerate the README screenshots |
 | `make ci-status`, `ci-watch`, `ci-logs`, `release-status` | GitHub runs and releases |
