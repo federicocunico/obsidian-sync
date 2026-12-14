@@ -66,3 +66,8 @@ If the app is started while an instance is already running, the existing instanc
 - **GIVEN** the app is idle in the tray and Obsidian is closed
 - **WHEN** the user starts the app again from its shortcut
 - **THEN** the second process exits, and the running instance shows the status window, syncs the last used vault, and opens Obsidian on it
+
+## RENAMED Requirements
+
+- FROM: `### Requirement: Periodic sync`
+- TO: `### Requirement: Periodic sync while Obsidian is open`

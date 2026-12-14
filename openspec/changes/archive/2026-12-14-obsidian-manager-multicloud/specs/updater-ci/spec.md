@@ -10,7 +10,7 @@ Pushing a git tag matching `v*` SHALL trigger a CI pipeline that releases the ve
 - **WHEN** the release pipeline completes
 - **THEN** a GitHub Release `v1.3.0` exists with the Windows `.msi` and `.exe` and one macOS `.dmg` file (Apple Silicon)
 
-#### Scenario: Manifests behind the tag
+#### Scenario: Version mismatch
 - **GIVEN** the tag is `v1.3.0` but the application version in the project manifest is `1.2.9`
 - **WHEN** the pipeline runs
 - **THEN** the installers are built as version `1.3.0` and the release `v1.3.0` is published
