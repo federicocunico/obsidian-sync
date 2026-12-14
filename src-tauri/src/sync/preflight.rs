@@ -1,8 +1,7 @@
 //! Cross-OS filename hazard scan (design D10). Reports only: never renames, never blocks.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
-use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
@@ -242,12 +241,10 @@ pub fn scan(vault: &Path, opts: &ScanOptions<'_>) -> Vec<Hazard> {
     hazards
 }
 
-/// Files matching bisync's conflict naming (`name.conflictN.ext`) modified at or after `since`.
-pub fn new_conflict_files(
-    vault: &Path,
-    since: SystemTime,
-    excluded: &dyn Fn(&str) -> bool,
-) -> Vec<String> {
+/// Vault-relative paths of every file named like a bisync conflict copy (`name.conflictN.ext`).
+/// Taken before and after a run: the difference is the run's new copies (design D3). Copies
+/// keep their original modification time, so times cannot tell new copies apart.
+pub fn conflict_files(vault: &Path, excluded: &dyn Fn(&str) -> bool) -> BTreeSet<String> {
     let re = regex::Regex::new(r"\.conflict\d+(\.[^./]+)?$").unwrap();
     WalkDir::new(vault)
         .min_depth(1)
@@ -256,12 +253,6 @@ pub fn new_conflict_files(
         .flatten()
         .filter(|e| e.file_type().is_file())
         .filter(|e| re.is_match(&e.file_name().to_string_lossy()))
-        .filter(|e| {
-            e.metadata()
-                .ok()
-                .and_then(|m| m.modified().ok())
-                .is_some_and(|m| m >= since)
-        })
         .map(|e| rel_path(vault, e.path()))
         .collect()
 }
@@ -492,15 +483,12 @@ mod tests {
     #[test]
     fn conflict_file_scan() {
         let d = tempfile::tempdir().unwrap();
-        let t0 = SystemTime::now() - std::time::Duration::from_secs(2);
         touch(d.path(), "n.conflict1.md");
         touch(d.path(), "sub/n.conflict12.md");
         touch(d.path(), "n.md");
-        let m = |_: &str| false;
-        let mut v = new_conflict_files(d.path(), t0, &m);
-        v.sort();
+        touch(d.path(), ".trash/t.conflict1.md");
+        let m = |p: &str| p == ".trash";
+        let v: Vec<_> = conflict_files(d.path(), &m).into_iter().collect();
         assert_eq!(v, vec!["n.conflict1.md", "sub/n.conflict12.md"]);
-        let later = SystemTime::now() + std::time::Duration::from_secs(60);
-        assert!(new_conflict_files(d.path(), later, &m).is_empty());
     }
 }

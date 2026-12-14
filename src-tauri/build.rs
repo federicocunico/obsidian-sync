@@ -11,6 +11,7 @@ const COMMANDS: &[&str] = &[
     "delete_vault",
     "cancel_delete",
     "resume_vault",
+    "refresh_conflicts",
     "set_library_view",
     "set_vault_group",
     "set_theme",

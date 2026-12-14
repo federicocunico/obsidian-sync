@@ -457,6 +457,10 @@ pub struct State {
     /// End of the last successful run (RFC 3339).
     #[serde(default)]
     pub last_success_at: Option<String>,
+    /// Conflicts whose copies still exist in the vault (conflict-tracking spec). `None` in a
+    /// state written before this field: seeded from `last_outcome` on load.
+    #[serde(default)]
+    pub unresolved_conflicts: Option<Vec<crate::sync::accumulator::Conflict>>,
 }
 
 impl Default for State {
@@ -469,6 +473,7 @@ impl Default for State {
             last_outcome: None,
             consecutive_transient: 0,
             last_success_at: None,
+            unresolved_conflicts: Some(vec![]),
         }
     }
 }

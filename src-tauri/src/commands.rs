@@ -159,6 +159,14 @@ pub fn cancel_delete(core: Core<'_>, vault_id: String) {
     }
 }
 
+/// Re-check a vault's unresolved conflicts against its folder (conflict-tracking spec): the
+/// vault view calls it when opened, so copies the user deleted drop out of the list.
+#[tauri::command]
+pub fn refresh_conflicts(core: Core<'_>, vault_id: String) -> Res<()> {
+    coord(&core)?.refresh_conflicts(&vault_id);
+    Ok(())
+}
+
 /// Resume a vault left paused by an incomplete or interrupted deletion.
 #[tauri::command]
 pub fn resume_vault(core: Core<'_>, vault_id: String) -> Res<()> {
@@ -1098,9 +1106,5 @@ pub fn hide_window(app: AppHandle) {
 #[tauri::command]
 pub fn route_ready(app: AppHandle) -> Option<String> {
     // The window asks once after loading which route it should show.
-    app.state::<Arc<AppCore>>()
-        .pending_route
-        .lock()
-        .unwrap()
-        .take()
+    app.state::<Arc<AppCore>>().routes.lock().unwrap().ready()
 }

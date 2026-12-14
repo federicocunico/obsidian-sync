@@ -11,8 +11,10 @@ use std::time::{Duration, SystemTime};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot, watch};
 
+use super::accumulator::Conflict;
 use super::accumulator::Phase;
 use super::classify::{Outcome, Preview, RunSummary};
+use super::conflicts;
 use crate::accounts::validate::ValidationReport;
 use crate::config::{PauseReason, State};
 
@@ -159,6 +161,9 @@ pub struct VaultStatus {
     /// End of the last successful run (RFC 3339).
     #[serde(default)]
     pub last_success_at: Option<String>,
+    /// Conflicts whose copies are still in the vault, across runs (conflict-tracking spec).
+    #[serde(default)]
+    pub unresolved_conflicts: Vec<super::accumulator::Conflict>,
 }
 
 /// Snapshot exposed to the UI and the tray.
@@ -221,6 +226,7 @@ impl Clock for SystemClock {
 
 type SaveStateFn = Box<dyn Fn(&str, &State) + Send + Sync>;
 type FingerprintFn = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
+type ConflictExistsFn = Box<dyn Fn(&str, &str) -> bool + Send + Sync>;
 
 /// What the coordinator needs from the rest of the app.
 /// `(vault, obsidian_open) -> interval`.
@@ -237,6 +243,8 @@ pub struct Hooks {
     pub interval: IntervalFn,
     /// A vault's current baseline fingerprint (`None` = vault or account missing).
     pub fingerprint: FingerprintFn,
+    /// `(vault, vault-relative path)`: does this conflict copy still exist in the local folder?
+    pub conflict_copy_exists: ConflictExistsFn,
 }
 
 enum Msg {
@@ -255,6 +263,8 @@ enum Msg {
         reply: oneshot::Sender<()>,
     },
     Cancel,
+    /// Re-check a vault's unresolved conflicts against its folder.
+    RefreshConflicts(VaultId),
 }
 
 #[derive(Clone)]
@@ -315,6 +325,10 @@ impl CoordinatorHandle {
     /// Undo `quit` after it resolved (the app did not exit after all): scheduling restarts.
     pub fn resume(&self) {
         let _ = self.tx.send(Msg::Resume);
+    }
+    /// Drop the unresolved conflicts of `vault` whose copies are gone (conflict-tracking spec).
+    pub fn refresh_conflicts(&self, vault: &str) {
+        let _ = self.tx.send(Msg::RefreshConflicts(vault.to_string()));
     }
     pub fn cancel_current(&self) {
         let _ = self.tx.send(Msg::Cancel);
@@ -471,6 +485,10 @@ impl<E: Executor, C: Clock> Inner<E, C> {
                         ..Default::default()
                     },
                 );
+                if self.update_conflicts(id, &[]) {
+                    let st = self.vaults[id].state.clone();
+                    (self.hooks.save_state)(id, &st);
+                }
             }
         }
         self.vaults.retain(|k, _| ids.contains(k));
@@ -527,6 +545,11 @@ impl<E: Executor, C: Clock> Inner<E, C> {
                             .next_deadline(id)
                             .map(|t| chrono::DateTime::<chrono::Utc>::from(t).to_rfc3339()),
                         last_success_at: rt.state.last_success_at.clone(),
+                        unresolved_conflicts: rt
+                            .state
+                            .unresolved_conflicts
+                            .clone()
+                            .unwrap_or_default(),
                     })
                 })
                 .collect();
@@ -604,6 +627,14 @@ impl<E: Executor, C: Clock> Inner<E, C> {
             Msg::Cancel => {
                 if let Some(a) = &self.active {
                     let _ = a.cancel.send(Some(CANCEL_GRACE));
+                }
+            }
+            Msg::RefreshConflicts(id) => {
+                if self.update_conflicts(&id, &[]) {
+                    if let Some(rt) = self.vaults.get(&id) {
+                        (self.hooks.save_state)(&id, &rt.state);
+                    }
+                    self.publish();
                 }
             }
             Msg::Quit {
@@ -865,6 +896,27 @@ impl<E: Executor, C: Clock> Inner<E, C> {
         self.publish();
     }
 
+    /// Merge `new` into a vault's unresolved conflicts and drop those whose copies are gone.
+    /// A state from before unresolved conflicts existed is seeded from its last run. Returns
+    /// whether the list changed.
+    fn update_conflicts(&mut self, id: &str, new: &[Conflict]) -> bool {
+        let Some(rt) = self.vaults.get_mut(id) else {
+            return false;
+        };
+        let before = rt.state.unresolved_conflicts.clone();
+        let mut list = before.clone().unwrap_or_else(|| {
+            rt.state
+                .last_outcome
+                .as_ref()
+                .map(|s| s.conflicts.clone())
+                .unwrap_or_default()
+        });
+        conflicts::merge(&mut list, new);
+        conflicts::prune(&mut list, |p| (self.hooks.conflict_copy_exists)(id, p));
+        rt.state.unresolved_conflicts = Some(list);
+        rt.state.unresolved_conflicts != before
+    }
+
     fn apply_outcome(&mut self, id: &str, job: &Job, s: &RunSummary) {
         let now = self.clock.now();
         let fp = (self.hooks.fingerprint)(id);
@@ -906,7 +958,10 @@ impl<E: Executor, C: Clock> Inner<E, C> {
                 Some(chrono::DateTime::<chrono::Utc>::from(now).to_rfc3339());
         }
         rt.state.last_outcome = Some(s.clone());
-        (self.hooks.save_state)(id, &rt.state);
+        self.update_conflicts(id, &s.conflicts);
+        if let Some(rt) = self.vaults.get(id) {
+            (self.hooks.save_state)(id, &rt.state);
+        }
         self.refresh_initialized(id);
     }
 
@@ -1009,6 +1064,8 @@ mod tests {
         concurrent: AtomicUsize,
         max_concurrent: AtomicUsize,
         outcomes: Mutex<HashMap<String, VecDeque<Outcome>>>,
+        /// Conflicts reported by the next run of a vault.
+        conflicts: Mutex<HashMap<String, Vec<Conflict>>>,
         gate: tokio::sync::Semaphore,
         auto: bool,
     }
@@ -1020,6 +1077,7 @@ mod tests {
                 concurrent: AtomicUsize::new(0),
                 max_concurrent: AtomicUsize::new(0),
                 outcomes: Mutex::new(HashMap::new()),
+                conflicts: Mutex::new(HashMap::new()),
                 gate: tokio::sync::Semaphore::new(0),
                 auto,
             })
@@ -1082,7 +1140,17 @@ mod tests {
                 Job::Preview { .. } => {
                     JobResult::Preview(summary(&job, outcome), Preview::default())
                 }
-                _ => JobResult::Run(summary(&job, outcome)),
+                _ => {
+                    let mut s = summary(&job, outcome);
+                    let v = job.vault().unwrap_or("").to_string();
+                    s.conflicts = self
+                        .conflicts
+                        .lock()
+                        .unwrap()
+                        .remove(&v)
+                        .unwrap_or_default();
+                    JobResult::Run(s)
+                }
             }
         }
     }
@@ -1106,6 +1174,8 @@ mod tests {
         events: Arc<Mutex<Vec<CoordEvent>>>,
         saved: Arc<Mutex<HashMap<String, State>>>,
         interval: Arc<Mutex<HashMap<String, Duration>>>,
+        /// Conflict copies the user deleted (`conflict_copy_exists` is false for them).
+        gone: Arc<Mutex<HashSet<String>>>,
     }
 
     fn initialized_state() -> State {
@@ -1135,6 +1205,8 @@ mod tests {
                 .collect::<HashMap<_, _>>(),
         ));
         let ids: Vec<String> = vaults.iter().map(|(id, _)| id.to_string()).collect();
+        let gone: Arc<Mutex<HashSet<String>>> = Arc::default();
+        let gone2 = gone.clone();
         let (e2, s2, s3, i2) = (
             events.clone(),
             saved.clone(),
@@ -1156,6 +1228,7 @@ mod tests {
                 }
             }),
             fingerprint: Box::new(|_| Some("fp".into())),
+            conflict_copy_exists: Box::new(move |_, p| !gone2.lock().unwrap().contains(p)),
         };
         let h = spawn(
             fake.clone(),
@@ -1171,6 +1244,7 @@ mod tests {
             events,
             saved,
             interval,
+            gone,
         }
     }
 
@@ -1323,6 +1397,101 @@ mod tests {
                 "start listing",
                 "end listing"
             ]
+        );
+    }
+
+    fn conflict(p: &str, copies: &[&str]) -> Conflict {
+        Conflict {
+            path: p.into(),
+            copies: copies.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    fn unresolved(r: &Rig) -> Vec<Conflict> {
+        r.h.status()
+            .vault("v")
+            .unwrap()
+            .unresolved_conflicts
+            .clone()
+    }
+
+    #[tokio::test]
+    async fn unresolved_conflicts_outlive_later_runs_until_copies_are_gone() {
+        let r = rig(true, initialized_state());
+        let c = conflict("Note.md", &["Note.conflict1.md", "Note.conflict2.md"]);
+        r.fake
+            .conflicts
+            .lock()
+            .unwrap()
+            .insert("v".into(), vec![c.clone()]);
+        r.fake
+            .script("v", &[Outcome::SuccessWithConflicts, Outcome::Success]);
+        r.h.request(sync("v", SyncKind::Manual)).await;
+        r.h.request(sync("v", SyncKind::Periodic)).await;
+        settle().await;
+        assert_eq!(unresolved(&r), vec![c.clone()]);
+        assert_eq!(
+            r.saved.lock().unwrap()["v"].unresolved_conflicts,
+            Some(vec![c.clone()])
+        );
+        // One copy deleted: the conflict stays with the other one.
+        r.gone.lock().unwrap().insert("Note.conflict2.md".into());
+        r.h.refresh_conflicts("v");
+        settle().await;
+        assert_eq!(
+            unresolved(&r),
+            vec![conflict("Note.md", &["Note.conflict1.md"])]
+        );
+        // Both deleted: cleared at the end of the next run.
+        r.gone.lock().unwrap().insert("Note.conflict1.md".into());
+        r.h.request(sync("v", SyncKind::Periodic)).await;
+        settle().await;
+        assert_eq!(unresolved(&r), vec![]);
+    }
+
+    #[tokio::test]
+    async fn conflicts_of_a_failed_run_are_kept() {
+        let r = rig(true, initialized_state());
+        let c = conflict("Note.md", &["Note.conflict1.md"]);
+        r.fake
+            .conflicts
+            .lock()
+            .unwrap()
+            .insert("v".into(), vec![c.clone()]);
+        r.fake.script("v", &[Outcome::TransientError]);
+        r.h.request(sync("v", SyncKind::Periodic)).await;
+        settle().await;
+        assert_eq!(unresolved(&r), vec![c]);
+    }
+
+    #[tokio::test]
+    async fn unresolved_conflicts_survive_a_restart_and_old_states_are_seeded() {
+        let c = conflict("Note.md", &["Note.conflict1.md"]);
+        // Saved by this version.
+        let st = State {
+            unresolved_conflicts: Some(vec![c.clone()]),
+            ..initialized_state()
+        };
+        let r = rig(true, st);
+        settle().await;
+        assert_eq!(unresolved(&r), vec![c.clone()]);
+        // Written before unresolved conflicts existed: seeded from the last run.
+        let mut last = summary(
+            &sync("v", SyncKind::Periodic),
+            Outcome::SuccessWithConflicts,
+        );
+        last.conflicts = vec![c.clone()];
+        let old = State {
+            unresolved_conflicts: None,
+            last_outcome: Some(last),
+            ..initialized_state()
+        };
+        let r = rig(true, old);
+        settle().await;
+        assert_eq!(unresolved(&r), vec![c.clone()]);
+        assert_eq!(
+            r.saved.lock().unwrap()["v"].unresolved_conflicts,
+            Some(vec![c])
         );
     }
 

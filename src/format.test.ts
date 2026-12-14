@@ -8,7 +8,7 @@ import type { CoordStatus, Profile, RemoteEntry, RunSummary, Vault, VaultStatus 
 
 const vs = (id: string, extra: Partial<VaultStatus> = {}): VaultStatus => ({
   id, paused: null, last: null, initialized: true, consecutive_transient: 0, final_retry_pending: false,
-  queued: false, next_periodic_at: null, last_success_at: null, ...extra,
+  queued: false, next_periodic_at: null, last_success_at: null, unresolved_conflicts: [], ...extra,
 });
 const coord = (vaults: VaultStatus[], extra: Partial<CoordStatus> = {}): CoordStatus => ({
   running: null, running_vault: null, progress: null, obsidian_running: false, quitting: false, engine_error: null,
@@ -62,6 +62,10 @@ describe("format", () => {
     expect(v.route).toBe("vault");
     expect(v.params.get("vault")).toBe("abc");
     expect(parseRoute("#/recovery?vault=abc").route).toBe("vault");
+    // Conflict notifications open the vault view of their vault.
+    const conflictRoute = parseRoute("#/vault?vault=abc");
+    expect(conflictRoute.route).toBe("vault");
+    expect(conflictRoute.params.get("vault")).toBe("abc");
     expect(parseRoute("#/recovery").route).toBe("library");
     expect(parseRoute("#/wizard").route).toBe("welcome");
     expect(parseRoute("#/nope").route).toBe("library");
@@ -75,7 +79,12 @@ describe("format", () => {
     expect(vaultBadge(coord([], { running: "manual", running_vault: "b" }), vs("a", { last: run("Success") })).tone).toBe("ok");
     expect(vaultBadge(coord([]), vs("a", { paused: "safety_stop", last: run("SafetyStop") }))).toEqual({ tone: "error", label: "Needs attention" });
     expect(vaultBadge(coord([]), vs("a", { initialized: false })).label).toBe("First sync pending");
-    expect(vaultBadge(coord([]), vs("a", { last: run("SuccessWithConflicts") })).label).toMatch(/conflicts$/);
+    const unresolved = [{ path: "Note.md", copies: ["Note.conflict1.md"] }];
+    expect(vaultBadge(coord([]), vs("a", { last: run("SuccessWithConflicts"), unresolved_conflicts: unresolved })).label).toMatch(/conflicts$/);
+    // Still a warning after a later successful run, while the copies exist.
+    expect(vaultBadge(coord([]), vs("a", { last: run("Success"), unresolved_conflicts: unresolved })).tone).toBe("warn");
+    // Resolved: a plain success.
+    expect(vaultBadge(coord([]), vs("a", { last: run("SuccessWithConflicts") })).tone).toBe("ok");
     expect(vaultBadge(coord([]), vs("a", { last: run("TransientError") }))).toEqual({ tone: "warn", label: "Will retry" });
     expect(vaultBadge(coord([]), vs("a", { queued: true, last: run("Success") })).label).toBe("Waiting to sync");
     expect(vaultBadge(coord([]), undefined).label).toBe("Not synced yet");

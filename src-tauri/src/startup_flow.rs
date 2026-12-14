@@ -33,10 +33,31 @@ fn set_boot(app: &AppHandle, core: &AppCore, b: Boot) {
     emit_boot(app, core);
 }
 
-/// Show the single `main` window on a route (navigate + show + focus).
+/// Show the single `main` window on a route (navigate + show + focus). An explicit route wins
+/// over the latest notification's.
 pub fn show_route(app: &AppHandle, route: &str) {
-    let core = app.state::<Arc<AppCore>>();
-    *core.pending_route.lock().unwrap() = Some(route.to_string());
+    let route = app
+        .state::<Arc<AppCore>>()
+        .routes
+        .lock()
+        .unwrap()
+        .show(route);
+    show_window(app, &route);
+}
+
+/// The app was reopened (a notification click activates it: a second launch on Windows, a
+/// reopen on macOS): show the latest notification's screen, else `default`.
+pub fn reopen(app: &AppHandle, default: &str) {
+    let route = app
+        .state::<Arc<AppCore>>()
+        .routes
+        .lock()
+        .unwrap()
+        .reopen(default);
+    show_window(app, &route);
+}
+
+fn show_window(app: &AppHandle, route: &str) {
     let _ = app.emit("ui://navigate", route);
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
@@ -88,7 +109,7 @@ pub fn start_coordinator(app: &AppHandle, core: &Arc<AppCore>) {
         },
     });
     let (p1, p2) = (core.paths.clone(), core.paths.clone());
-    let (c1, c2, c3) = (core.clone(), core.clone(), core.clone());
+    let (c1, c2, c3, c4) = (core.clone(), core.clone(), core.clone(), core.clone());
     let app2 = app.clone();
     let hooks = Hooks {
         vaults: Box::new(move || AppCore::vault_order(&c3.config())),
@@ -114,6 +135,15 @@ pub fn start_coordinator(app: &AppHandle, core: &Arc<AppCore>) {
             Duration::from_secs(min as u64 * 60)
         }),
         fingerprint: Box::new(move |id| c2.fingerprint(id)),
+        // Vault-relative paths use `/`, which `Path::join` accepts on Windows too. An unknown
+        // vault keeps its conflicts rather than losing them.
+        conflict_copy_exists: Box::new(move |id, rel| {
+            c4.config().vault(id).is_none_or(|v| {
+                rel.split('/')
+                    .fold(std::path::PathBuf::from(&v.local_path), |p, s| p.join(s))
+                    .is_file()
+            })
+        }),
     };
     let handle = coordinator::spawn(
         exec,
@@ -198,16 +228,16 @@ fn on_coord_event(app: &AppHandle, ev: CoordEvent) {
                 .and_then(|v| cfg.account(&v.account_id))
                 .map(|p| p.label.clone())
                 .unwrap_or_default();
-            if let Some(n) =
-                notify::for_run(&job, &summary, consecutive_transient, &vault_name, &account)
+            for n in
+                notify::all_for_run(&job, &summary, consecutive_transient, &vault_name, &account)
             {
-                // Notification clicks are not delivered on desktop; the route is remembered so
-                // the next window open lands on the relevant screen.
+                // Notification clicks are not delivered on desktop: a click reopens the app,
+                // which then shows this route (design D5).
                 let route = match job.vault() {
                     Some(id) => format!("{}?vault={id}", n.route),
                     None => n.route.to_string(),
                 };
-                *core.pending_route.lock().unwrap() = Some(route);
+                core.routes.lock().unwrap().notified(route);
                 if let Err(e) = app
                     .notification()
                     .builder()
@@ -682,7 +712,10 @@ fn is_obsidian_running(core: &AppCore) -> bool {
 pub fn on_second_instance(app: &AppHandle) {
     let core = app.state::<Arc<AppCore>>().inner().clone();
     let boot = core.boot.lock().unwrap().clone();
+    let notified = core.routes.lock().unwrap().has_notification();
     match boot {
+        // A toast click on Windows launches the app again: show what the notification is about.
+        Boot::Resident if notified => reopen(app, "#/library"),
         Boot::Resident => {
             if is_obsidian_running(&core) {
                 show_route(app, "#/library");

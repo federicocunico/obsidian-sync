@@ -10,7 +10,7 @@ const v = (name: string, extra: Partial<Vault> = {}): Vault => ({
 });
 const st = (id: string, last_success_at: string | null): VaultStatus => ({
   id, paused: null, last: null, initialized: true, consecutive_transient: 0, final_retry_pending: false,
-  queued: false, next_periodic_at: null, last_success_at,
+  queued: false, next_periodic_at: null, last_success_at, unresolved_conflicts: [],
 });
 const names = (xs: Vault[]) => xs.map((x) => x.name);
 

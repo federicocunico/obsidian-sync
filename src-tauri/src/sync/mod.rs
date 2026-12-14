@@ -2,6 +2,7 @@
 
 pub mod accumulator;
 pub mod classify;
+pub mod conflicts;
 pub mod coordinator;
 pub mod engine;
 pub mod preflight;

@@ -47,8 +47,8 @@ pub struct AppCore {
     pub oauth: Mutex<Option<CancelHandle>>,
     /// A newer release found on GitHub and its download (updater-ci spec).
     pub updates: crate::update_check::Updates,
-    /// Route the window should show once it has loaded.
-    pub pending_route: Mutex<Option<String>>,
+    /// Screen the window shows: pending route and latest notification's (design D5).
+    pub routes: Mutex<crate::routes::Routes>,
     /// Tests and debug end-to-end runs only (`OM_E2E_REMOTE_ROOT`): accounts become aliases
     /// onto this local folder instead of real cloud remotes.
     pub test_remote_root: Option<std::path::PathBuf>,
@@ -68,7 +68,7 @@ impl AppCore {
             boot: Mutex::new(Boot::Starting),
             oauth: Mutex::new(None),
             updates: Default::default(),
-            pending_route: Mutex::new(None),
+            routes: Mutex::default(),
             delete_cancelled: Mutex::new(Default::default()),
             test_remote_root: if cfg!(debug_assertions) {
                 std::env::var_os("OM_E2E_REMOTE_ROOT").map(Into::into)

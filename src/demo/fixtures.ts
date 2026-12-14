@@ -79,7 +79,8 @@ export function demoData(now = new Date()): DemoData {
   ];
   const st = (id: string, last: RunSummary, extra: Partial<VaultStatus> = {}): VaultStatus => ({
     id, paused: null, last, initialized: true, consecutive_transient: 0, final_retry_pending: false, queued: false,
-    next_periodic_at: ago(-3, now), last_success_at: last.outcome.startsWith("Success") ? last.started_at : ago(26 * 60, now), ...extra,
+    next_periodic_at: ago(-3, now), last_success_at: last.outcome.startsWith("Success") ? last.started_at : ago(26 * 60, now),
+    unresolved_conflicts: last.conflicts, ...extra,
   });
   const coord: CoordStatus = {
     running: "periodic", running_vault: "work", obsidian_running: true, quitting: false, engine_error: null,

@@ -22,6 +22,7 @@ export const api = {
     invoke<DeleteReport>("delete_vault", { vaultId, scope, confirmName }),
   cancelDelete: (vaultId: string) => invoke<void>("cancel_delete", { vaultId }),
   resumeVault: (vaultId: string) => invoke<void>("resume_vault", { vaultId }),
+  refreshConflicts: (vaultId: string) => invoke<void>("refresh_conflicts", { vaultId }),
   setLibraryView: (view: LibraryView) => invoke<Config>("set_library_view", { view }),
   setVaultGroup: (vaultId: string, groupId: string | null) => invoke<Config>("set_vault_group", { vaultId, groupId }),
   setTheme: (theme: Theme) => invoke<Config>("set_theme", { theme }),

@@ -70,9 +70,14 @@ Before the run, the engine takes a snapshot of the conflict-named files in the v
 `notify::for_run` returns a `Vec<Notification>`. When the outcome is a failure and `conflicts` is not empty, it adds a "Sync conflicts" notification, also for TransientError, which is otherwise silent until the third failure.
 
 ### D5. Notification routes reach an existing window
-- `show_route(route)` sets `pending_route`. When the webview is already loaded, it also emits a `navigate` event, which the frontend router handles. `route_ready` stays for a window created later.
-- `pending_route` is cleared when it is consumed, and replaced by every new `show_route`. An old notification therefore cannot win over a later tray action.
-- Conflict notifications use `#/vault?id=<vault_id>`.
+Desktop notification clicks are not delivered to the app as events (tauri-plugin-notification): a click activates the app instead, as a second launch on Windows or a reopen on macOS. So:
+- A notification records its route (`routes::Routes::notified`). It does not show the window.
+- A reopen (macOS `RunEvent::Reopen`, a second launch while resident) shows the latest notification's route once, else the library.
+- Any explicit `show_route` (tray actions, flows) shows its own route and drops the notification's, so an old notification cannot win over a later tray action.
+- `show_route` and reopens emit `ui://navigate`, which an already loaded window follows; a window created later reads the route once through `route_ready`.
+- Conflict notifications use `#/vault?vault=<vault_id>`.
+
+Whether a click really reopens the app is checked by hand on both platforms (task 10.2).
 
 ### D6. All-files-changed abort → SafetyStop
 - **Classification:**

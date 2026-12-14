@@ -12,6 +12,44 @@ pub struct Notification {
     pub route: &'static str,
 }
 
+/// "Sync conflicts" notification listing the run's conflicts, if it has any.
+fn conflicts(s: &RunSummary, vault: &str) -> Option<Notification> {
+    if s.conflicts.is_empty() {
+        return None;
+    }
+    let mut names: Vec<&str> = s.conflicts.iter().map(|c| c.path.as_str()).collect();
+    let more = names.len().saturating_sub(5);
+    names.truncate(5);
+    let mut body = format!("Both versions were kept: {}", names.join(", "));
+    if more > 0 {
+        body.push_str(&format!(" and {more} more"));
+    }
+    Some(Notification {
+        title: format!("{vault}: Sync conflicts"),
+        body,
+        route: "#/vault",
+    })
+}
+
+/// Every notification for a finished run: its outcome's, plus a conflict notification when a
+/// run that failed or was cancelled had already created conflict copies (conflict-tracking
+/// spec: conflicts from a failed run are kept and notified, even when the failure is not).
+pub fn all_for_run(
+    job: &Job,
+    s: &RunSummary,
+    consecutive_transient: u32,
+    vault: &str,
+    account: &str,
+) -> Vec<Notification> {
+    let mut v = Vec::new();
+    let real_run = !matches!(job, Job::Preview { .. } | Job::Validate(_) | Job::List(_));
+    if real_run && !s.outcome.is_success() {
+        v.extend(conflicts(s, vault));
+    }
+    v.extend(for_run(job, s, consecutive_transient, vault, account));
+    v
+}
+
 /// Notification for a finished run of vault `vault` (its name), if any. Titles name the vault
 /// so several vaults stay distinguishable (vault-library spec).
 pub fn for_run(
@@ -39,16 +77,7 @@ pub fn for_run(
     let is_final = matches!(job, Job::Sync(_, SyncKind::Final));
     match s.outcome {
         Outcome::Success | Outcome::Cancelled => None,
-        Outcome::SuccessWithConflicts => {
-            let mut names: Vec<&str> = s.conflicts.iter().map(|c| c.path.as_str()).collect();
-            let more = names.len().saturating_sub(5);
-            names.truncate(5);
-            let mut body = format!("Both versions were kept: {}", names.join(", "));
-            if more > 0 {
-                body.push_str(&format!(" and {more} more"));
-            }
-            n("Sync conflicts", body, "#/status")
-        }
+        Outcome::SuccessWithConflicts => conflicts(s, vault),
         Outcome::NeedsResync => n("Sync paused — action required", cause, "#/recovery"),
         Outcome::SafetyStop
             if s.cause
@@ -122,6 +151,30 @@ mod tests {
         for _ in 0..10 {
             assert_eq!(for_run(&p(), &s(Outcome::Success), 0, "Lavoro", "a"), None);
         }
+    }
+
+    #[test]
+    fn conflicts_of_a_failed_run_are_notified() {
+        let mut r = s(Outcome::TransientError);
+        r.conflicts = vec![crate::sync::accumulator::Conflict {
+            path: "Note.md".into(),
+            copies: vec!["Note.conflict1.md".into()],
+        }];
+        // A first transient failure alone is silent; its conflicts are not.
+        let v = all_for_run(&p(), &r, 1, "Lavoro", "a");
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].title, "Lavoro: Sync conflicts");
+        assert_eq!(v[0].route, "#/vault");
+        // A success with conflicts gives exactly one conflict notification.
+        r.outcome = Outcome::SuccessWithConflicts;
+        assert_eq!(all_for_run(&p(), &r, 0, "Lavoro", "a").len(), 1);
+        // Previews never notify.
+        let pv = Job::Preview {
+            vault: "v".into(),
+            resync: true,
+        };
+        r.outcome = Outcome::TransientError;
+        assert!(all_for_run(&pv, &r, 0, "Lavoro", "a").is_empty());
     }
 
     #[test]

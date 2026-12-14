@@ -14,15 +14,15 @@
 
 ## 3. Unresolved conflicts (D2, D3, D4)
 
-- [ ] 3.1 Add `unresolved_conflicts` to `VaultState` with serde default. At the end of every run, merge (NFC-keyed) and prune against files on disk. Verify unit tests: a later success keeps a conflict, deleting both copies clears it, deleting one copy keeps the other, and the list survives a state reload.
-- [ ] 3.2 Replace the mtime filter with before/after snapshots of conflict-named files, and attribute each new copy to its original by stripping `.conflictN`. Verify tests: copies with mtimes older than the run start are found, an edited pre-existing `Old.conflict1.md` is not reported, and the attributed original is `a/Note.md` for `a/Note.conflict1.md`.
-- [ ] 3.3 Keep the conflicts of failed runs. Make `notify::for_run` return all notifications and add a conflict notification on failure outcomes. Verify a test where a TransientError run with conflicts yields exactly one "Sync conflicts" notification and an unresolved conflict entry.
-- [ ] 3.4 Add the `refresh_conflicts(vault_id)` command. The vault view lists `unresolved_conflicts`, and the tray (`tray.rs`) and library badge use them for the warning state, with run outcomes that are more severe taking precedence. Verify tray tests ("Lavoro — 14:32, conflicts" after a success) and a vault-view frontend test.
-- [ ] 3.5 Migration: on first load, seed each vault's list from its last run's conflicts, then prune. Verify a test that loads a pre-change `state.json` and run index.
+- [x] 3.1 Add `unresolved_conflicts` to `VaultState` with serde default. At the end of every run, merge (NFC-keyed) and prune against files on disk. Verify unit tests: a later success keeps a conflict, deleting both copies clears it, deleting one copy keeps the other, and the list survives a state reload.
+- [x] 3.2 Replace the mtime filter with before/after snapshots of conflict-named files, and attribute each new copy to its original by stripping `.conflictN`. Verify tests: copies with mtimes older than the run start are found, an edited pre-existing `Old.conflict1.md` is not reported, and the attributed original is `a/Note.md` for `a/Note.conflict1.md`.
+- [x] 3.3 Keep the conflicts of failed runs. Make `notify::for_run` return all notifications and add a conflict notification on failure outcomes. Verify a test where a TransientError run with conflicts yields exactly one "Sync conflicts" notification and an unresolved conflict entry.
+- [x] 3.4 Add the `refresh_conflicts(vault_id)` command. The vault view lists `unresolved_conflicts`, and the tray (`tray.rs`) and library badge use them for the warning state, with run outcomes that are more severe taking precedence. Verify tray tests ("Lavoro — 14:32, conflicts" after a success) and a vault-view frontend test.
+- [x] 3.5 Migration: on first load, seed each vault's list from its last run's conflicts, then prune. Verify a test that loads a pre-change `state.json` and run index.
 
 ## 4. Notification routing (D5)
 
-- [ ] 4.1 Emit a `navigate` event when the webview is loaded, consume `pending_route` on use, and replace it on every `show_route`. Point conflict notifications at `#/vault?id=…`. Verify Rust tests for the route state, and a frontend router test that a `navigate` event switches views.
+- [x] 4.1 Emit a `navigate` event when the webview is loaded, consume `pending_route` on use, and replace it on every `show_route`. Point conflict notifications at `#/vault?id=…`. Verify Rust tests for the route state, and a frontend router test that a `navigate` event switches views.
 
 ## 5. Filters and hazards (D9, D10, D11, D12)
 

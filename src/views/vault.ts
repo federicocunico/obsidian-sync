@@ -199,7 +199,17 @@ export function vaultView(root: HTMLElement, params: URLSearchParams): View {
       h("p", { class: "muted small" }, `Delete vault… lets you choose: only stop syncing, or also move the files to the trash on this computer and on ${provider}.`));
   }
 
-  /** Last run: time, transfers, conflicts and file warnings (oversized files included). */
+  /** Conflicts whose copies are still in the vault, whatever run created them. */
+  function conflicts(v: Vault): HTMLElement | null {
+    const list = ctx.status.coord?.vaults.find((x) => x.id === v.id)?.unresolved_conflicts ?? [];
+    if (!list.length) return null;
+    return h("section", { class: "card" },
+      h("h2", {}, `Conflicts (${list.length})`),
+      h("p", { class: "small" }, "The same note changed on both sides, so both versions were kept. Merge them into the original note, then delete the conflict copies."),
+      h("ul", { class: "small" }, list.map((c) => h("li", {}, h("code", {}, c.path), ` → ${c.copies.join(", ")}`))));
+  }
+
+  /** Last run: time, transfers and file warnings (oversized files included). */
   function lastRun(v: Vault): HTMLElement | null {
     const last = ctx.status.coord?.vaults.find((x) => x.id === v.id)?.last;
     if (!last) return null;
@@ -207,9 +217,6 @@ export function vaultView(root: HTMLElement, params: URLSearchParams): View {
       h("h2", {}, "Last sync"),
       h("p", { class: "small" }, `${localDateTime(last.started_at)} · ${outcomeLabel[last.outcome]} · ↑ ${last.uploads} · ↓ ${last.downloads}`, " · ",
         h("a", { href: `#/logs?file=${encodeURIComponent(last.log_file)}` }, "View the log")),
-      last.conflicts.length ? h("details", { open: true },
-        h("summary", {}, `Conflicts (${last.conflicts.length}) — both versions were kept`),
-        h("ul", { class: "small" }, last.conflicts.map((c) => h("li", {}, h("code", {}, c.path), c.copies.length ? ` → ${c.copies.join(", ")}` : "")))) : null,
       last.hazards.length ? h("details", { open: last.hazards.some((x) => x.kind === "too_large") },
         h("summary", {}, `File warnings (${last.hazards.length})`),
         h("ul", { class: "small" }, last.hazards.map((x) => h("li", {}, h("code", {}, x.original ?? x.path), ` — ${x.hint}`)))) : null,
@@ -237,7 +244,7 @@ export function vaultView(root: HTMLElement, params: URLSearchParams): View {
         h("p", { class: "muted small" }, pr ? progressText(pr) : "Syncing…")) : null,
       note ? banner("info", note) : null,
       error ? banner("error", error) : null,
-      h("div", { class: "two-col" }, recovery(v), lastRun(v), settings(v)));
+      h("div", { class: "two-col" }, recovery(v), conflicts(v), lastRun(v), settings(v)));
   }
 
   function openDelete(v: Vault) {
@@ -249,6 +256,9 @@ export function vaultView(root: HTMLElement, params: URLSearchParams): View {
   }
 
   render();
+  // Copies deleted since the last run drop out of the list (conflict-tracking spec); the
+  // coordinator publishes the new status, which re-renders this view.
+  if (id) void api.refreshConflicts(id).catch(() => undefined);
   // Status events must not steal focus from a field being edited.
   return {
     update: () => {

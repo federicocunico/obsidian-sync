@@ -137,14 +137,13 @@ export function vaultBadge(c: CoordStatus | null, v: VaultStatus | undefined): B
   if (v.queued) return { tone: "info", label: S.vault.queued };
   if (!v.last) return { tone: "info", label: S.vault.notSynced };
   const t = localTime(v.last.started_at);
-  switch (outcomeTone(v.last.outcome)) {
-    case "ok":
-      return v.last.hazards.length ? { tone: "warn", label: `${S.vault.syncedAt(t)} · ${S.vault.warnings}` } : { tone: "ok", label: S.vault.syncedAt(t) };
-    case "warn":
-      return { tone: "warn", label: v.last.outcome === "SuccessWithConflicts" ? `${S.vault.syncedAt(t)} · ${S.vault.conflicts}` : S.vault.retry };
-    default:
-      return { tone: "error", label: S.vault.attention };
+  // Unresolved conflicts, not the last run's, decide the conflict warning: it lasts until the
+  // copies are gone (conflict-tracking spec).
+  if (v.last.outcome === "Success" || v.last.outcome === "SuccessWithConflicts") {
+    if (v.unresolved_conflicts?.length) return { tone: "warn", label: `${S.vault.syncedAt(t)} · ${S.vault.conflicts}` };
+    return v.last.hazards.length ? { tone: "warn", label: `${S.vault.syncedAt(t)} · ${S.vault.warnings}` } : { tone: "ok", label: S.vault.syncedAt(t) };
   }
+  return outcomeTone(v.last.outcome) === "warn" ? { tone: "warn", label: S.vault.retry } : { tone: "error", label: S.vault.attention };
 }
 
 /** One line explaining a vault that needs attention. */

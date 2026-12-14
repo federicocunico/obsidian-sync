@@ -47,17 +47,21 @@ pub fn describe_vault(s: &Status, v: &VaultStatus, name: &str) -> (TrayState, St
     let time = chrono::DateTime::parse_from_rfc3339(&last.started_at)
         .map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string())
         .unwrap_or_default();
+    // Unresolved conflicts keep the vault in the warning state after later successful runs
+    // (conflict-tracking spec); more severe outcomes below still win.
+    let conflicts = !v.unresolved_conflicts.is_empty();
     match last.outcome {
-        Outcome::Success if last.hazards.is_empty() => {
+        Outcome::Success | Outcome::SuccessWithConflicts if conflicts => {
+            (TrayState::Warning, format!("{name} — {time}, conflicts"))
+        }
+        // The run's conflicts were resolved since: it reads as a plain success.
+        Outcome::Success | Outcome::SuccessWithConflicts if last.hazards.is_empty() => {
             (TrayState::Ok, format!("{name} — {time} ✓"))
         }
-        Outcome::Success => (
+        Outcome::Success | Outcome::SuccessWithConflicts => (
             TrayState::Warning,
             format!("{name} — {time}, filename warnings"),
         ),
-        Outcome::SuccessWithConflicts => {
-            (TrayState::Warning, format!("{name} — {time}, conflicts"))
-        }
         Outcome::TransientError | Outcome::Cancelled => (
             TrayState::Warning,
             format!("{name} — failed {time}, will retry"),
@@ -366,10 +370,26 @@ mod tests {
                 "Personale — Sync paused — action required".into()
             )
         );
+        // Unresolved conflicts keep the warning after a later success, and clear with them.
+        let c = crate::sync::accumulator::Conflict {
+            path: "Note.md".into(),
+            copies: vec!["Note.conflict1.md".into()],
+        };
+        for o in [Outcome::SuccessWithConflicts, Outcome::Success] {
+            let mut v = vs("p", Some(o));
+            v.unresolved_conflicts = vec![c.clone()];
+            let (st, text) = describe_vault(&s, &v, "Lavoro");
+            assert_eq!(st, TrayState::Warning);
+            assert!(text.ends_with(", conflicts"), "{text}");
+        }
         assert_eq!(
             describe_vault(&s, &vs("p", Some(Outcome::SuccessWithConflicts)), "P").0,
-            TrayState::Warning
+            TrayState::Ok
         );
+        // A more severe outcome still wins over unresolved conflicts.
+        let mut v = vs("p", Some(Outcome::EngineError));
+        v.unresolved_conflicts = vec![c];
+        assert_eq!(describe_vault(&s, &v, "P").0, TrayState::Error);
         assert_eq!(
             describe_vault(&s, &vs("p", Some(Outcome::EngineError)), "P").1,
             "P — needs attention"

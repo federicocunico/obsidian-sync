@@ -36,6 +36,8 @@ export interface VaultStatus {
   id: string; paused: PauseReason | null; last: RunSummary | null; initialized: boolean;
   consecutive_transient: number; final_retry_pending: boolean; queued: boolean; next_periodic_at: string | null;
   last_success_at: string | null;
+  /** Conflicts whose copies are still in the vault, across runs (conflict-tracking spec). */
+  unresolved_conflicts: Conflict[];
 }
 
 export interface CoordStatus {

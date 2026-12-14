@@ -9,8 +9,9 @@ pub mod library;
 pub mod notify;
 pub mod obsidian;
 pub mod rclone;
+pub mod routes;
 pub mod startup;
-pub mod startup_flow;
+mod startup_flow;
 pub mod sync;
 pub mod tray;
 pub mod update_check;
@@ -75,6 +76,7 @@ pub fn run() {
             commands::delete_vault,
             commands::cancel_delete,
             commands::resume_vault,
+            commands::refresh_conflicts,
             commands::set_library_view,
             commands::set_theme,
             commands::set_vault_group,
@@ -118,14 +120,15 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building the application")
-        .run(|_app, event| {
+        .run(|_app, event| match event {
             // Stay resident: only an explicit exit code (tray Quit, update restart) exits.
-            if let RunEvent::ExitRequested {
+            RunEvent::ExitRequested {
                 code: None, api, ..
-            } = event
-            {
-                api.prevent_exit();
-            }
+            } => api.prevent_exit(),
+            // A notification click or the Dock icon reopens the app (design D5).
+            #[cfg(target_os = "macos")]
+            RunEvent::Reopen { .. } => startup_flow::reopen(_app, "#/library"),
+            _ => {}
         });
 }
 

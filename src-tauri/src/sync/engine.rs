@@ -263,6 +263,24 @@ impl<E: Engine, P: ContextProvider> EngineExecutor<E, P> {
             let _ = std::fs::write(&log_path, text);
         }
 
+        // Conflict copies present before the run (design D3): those that appear during it are
+        // the run's conflicts even when the log cannot be attributed.
+        let snapshot = {
+            let vault = sctx.vault.clone();
+            let excludes = sctx.excludes.clone();
+            move || {
+                let m = preflight::filter_matcher(&excludes);
+                preflight::conflict_files(&vault, &m)
+            }
+        };
+        let before = if opts.dry_run {
+            Default::default()
+        } else {
+            tokio::task::spawn_blocking(snapshot.clone())
+                .await
+                .unwrap_or_default()
+        };
+
         let argv = args::bisync(
             &sctx.vault.to_string_lossy(),
             &sctx.remote,
@@ -326,13 +344,18 @@ impl<E: Engine, P: ContextProvider> EngineExecutor<E, P> {
 
         let term = out.term();
         let duration_ms = out.duration().as_millis() as u64;
-        let scan = if term == Termination::Exited(0) && !opts.dry_run {
-            let since = out.started_at.unwrap_or(started_at);
-            PostScan {
-                new_conflict_files: preflight::new_conflict_files(&sctx.vault, since, &excluded),
-            }
+        // After every real run, also a failed one: a run may rename conflict copies and fail
+        // afterwards (conflict-tracking spec: conflicts from a failed run are kept).
+        let found = if opts.dry_run || term == Termination::SpawnFailed {
+            vec![]
         } else {
-            PostScan::default()
+            let after = tokio::task::spawn_blocking(snapshot)
+                .await
+                .unwrap_or_default();
+            super::conflicts::from_new_copies(&before, &after, &out.acc.real_conflicts())
+        };
+        let scan = PostScan {
+            new_conflict_files: found.iter().flat_map(|c| c.copies.clone()).collect(),
         };
         let mut c = classify(term, &out.acc, &scan);
         if term == Termination::Cancelled {
@@ -346,20 +369,9 @@ impl<E: Engine, P: ContextProvider> EngineExecutor<E, P> {
                     )
                 });
         }
-        // Conflicts found only by the post-run scan still get listed.
+        // Conflicts found only by the post-run snapshot still get listed, under their note.
         let mut acc = out.acc;
-        for f in &scan.new_conflict_files {
-            if !acc
-                .conflicts
-                .iter()
-                .any(|cf| cf.copies.iter().any(|x| x == f))
-            {
-                acc.conflicts.push(super::accumulator::Conflict {
-                    path: f.clone(),
-                    copies: vec![f.clone()],
-                });
-            }
-        }
+        super::conflicts::merge(&mut acc.conflicts, &found);
         if c.outcome == Outcome::EngineError && c.cause.is_none() {
             c.cause = Some(crate::rclone::errors::unrecognised(""));
         }
