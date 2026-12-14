@@ -3,5 +3,8 @@
 pub mod args;
 pub mod errors;
 pub mod events;
+pub mod pids;
 pub mod redact;
 pub mod runner;
+#[cfg(windows)]
+pub mod winproc;

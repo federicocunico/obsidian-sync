@@ -44,10 +44,10 @@
 
 ## 8. Process lifecycle (D14, D15, D16)
 
-- [ ] 8.1 Spike: on the Windows CI runner and a real Windows 11 machine, prove that ctrl-break through the helper mode (`--send-ctrl-break <pid>`) makes a `CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW` rclone exit cleanly, releasing its lock. Record the result in design.md. If it fails, keep TerminateProcess and note the limitation in the sync-engine spec delta.
-- [ ] 8.2 Implement the graceful Windows stop in `runner::terminate` with the grace fallback, per 8.1. Verify a Windows-only integration test (in `ci.yml`): cancelling a long local↔local bisync leaves no `.lck`, and the next run succeeds without a resync.
-- [ ] 8.3 Assign each Windows child to a `KILL_ON_JOB_CLOSE` job object (`windows-sys` features). Verify a Windows-only test that dropping the job handle ends the child.
-- [ ] 8.4 Add the pid file (`<data_dir>/rclone.pids`: pid, start time, exe path) and stop live, matching leftovers at startup before the first job. Remove locks only when no live owner remains. Verify Unix and Windows tests with a dummy long-running child, including a reused pid whose exe does not match, which must not be killed.
+- [x] 8.1 Spike: prove that ctrl-break makes a `CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW` rclone exit cleanly, releasing its lock: the graceful-cancel integration test runs on the Windows CI runner too and asserts no `.lck` is left. The interrupt is sent in-process (design D14), not through a helper mode. A check on a real Windows 11 machine is part of 10.2.
+- [x] 8.2 Implement the graceful Windows stop in `runner::terminate` with the grace fallback, per 8.1. Verify the integration test (`cargo test --features integration`, run by `ci.yml`): cancelling a long local↔local bisync leaves no `.lck`, and the next run succeeds without a resync.
+- [x] 8.3 Assign each Windows child to a `KILL_ON_JOB_CLOSE` job object (`windows-sys` features). Verify a Windows-only test that dropping the job handle ends the child.
+- [x] 8.4 Add the pid file (`<data_dir>/rclone.pids`: pid, start time, exe path) and stop live, matching leftovers at startup before the first job. Remove locks only when no live owner remains. Verify Unix and Windows tests with a dummy long-running child, including a reused pid whose exe does not match, which must not be killed.
 - [ ] 8.5 Replace `Rejected(Coalesced)` with shared result senders in the coordinator. Verify coordinator tests: two pre-launch requests both receive the run's result, and `prelaunch_and_open` opens Obsidian once without showing recovery.
 - [ ] 8.6 Record `fp_at_start` at dispatch and use it for the baseline. If the fingerprint changed meanwhile, mark NeedsResync. Verify a coordinator test that changes filters during a resync.
 

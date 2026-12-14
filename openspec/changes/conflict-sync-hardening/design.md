@@ -159,11 +159,11 @@ Alternative: run `rclone lsf -R` on the remote after each sync. That is a second
 - **Job object (Windows).** Each child is assigned to a job with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, so rclone dies with the app even on a crash. On macOS a crash still leaves rclone running: the pid file covers it. Linux could also use `PR_SET_PDEATHSIG`, a cheap addition behind `cfg(target_os = "linux")`.
 - **Graceful stop (Windows).**
   1. Spawn with `CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW`; a console exists, without a window.
-  2. To stop: a tiny helper mode of the app's own binary (`--send-ctrl-break <pid>`, run as a short-lived child process) calls `FreeConsole`, `AttachConsole(pid)`, `SetConsoleCtrlHandler(None, TRUE)` and `GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid)`. This keeps console attachment out of the GUI process.
+  2. To stop: the app itself calls `FreeConsole`, `AttachConsole(pid)`, `SetConsoleCtrlHandler(None, TRUE)` and `GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid)`, then `FreeConsole` again, under a mutex (a process can be attached to one console at a time). The event targets rclone's own process group only, so the app never receives it. This replaced the planned helper mode (`--send-ctrl-break <pid>`): the same code then also runs in the integration tests, which have no app binary to start.
   3. rclone (Go) maps CTRL_BREAK to `os.Interrupt` and stops cleanly.
   4. `terminate` then waits for `grace` before falling back to TerminateProcess.
 
-  The approach is checked first by a spike task (see tasks), and the fallback is today's behavior.
+  The approach is checked by the graceful-cancel integration test, which now also runs on the Windows CI runner and asserts that bisync leaves no lock. If the interrupt cannot be sent, or rclone ignores it for `grace`, `terminate` falls back to TerminateProcess (today's behavior).
 
 ### D15. Merged requests share one result
 The coordinator's pending-job entry holds `Vec<oneshot::Sender<JobResult>>`. A merged request adds its sender, and all senders get the job's result. `Rejection::Coalesced` is removed. `prelaunch_and_open` then naturally waits.

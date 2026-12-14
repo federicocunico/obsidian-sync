@@ -119,6 +119,10 @@ pub trait Engine: Send + Sync + 'static {
     ) -> impl std::future::Future<Output = T> + Send;
     fn engine_error(&self) -> Option<String>;
     fn version(&self) -> Option<String>;
+    /// An rclone left running by an earlier session could not be stopped: its locks must stay.
+    fn leftovers_alive(&self) -> bool {
+        false
+    }
 }
 
 /// Stall watchdog over the bytes/checks/transfers counters, driven by an injectable clock.
@@ -156,6 +160,10 @@ pub struct RcloneRunner {
     engine_lock: Arc<Mutex<()>>,
     engine_error: StdMutex<Option<String>>,
     version: StdMutex<Option<String>>,
+    pids: Option<super::pids::PidFile>,
+    /// Pids of earlier sessions' rclone processes that are still running; set once, under
+    /// the engine lock, before the first job.
+    leftovers: tokio::sync::OnceCell<Vec<u32>>,
 }
 
 impl RcloneRunner {
@@ -166,7 +174,39 @@ impl RcloneRunner {
             engine_lock: Arc::new(Mutex::new(())),
             engine_error: StdMutex::new(None),
             version: StdMutex::new(None),
+            pids: None,
+            leftovers: tokio::sync::OnceCell::new(),
         }
+    }
+
+    /// Keep a pid file of running rclone processes (design D14).
+    pub fn with_pid_file(mut self, path: PathBuf) -> Self {
+        self.pids = Some(super::pids::PidFile::new(path));
+        self
+    }
+
+    /// Stop the rclone processes an earlier session left running. Once, under the engine lock.
+    async fn clear_leftovers(&self) -> &[u32] {
+        self.leftovers
+            .get_or_init(|| async {
+                match &self.pids {
+                    Some(f) => {
+                        let alive = super::pids::stop_leftovers(
+                            f.path(),
+                            crate::sync::coordinator::CANCEL_GRACE,
+                        )
+                        .await;
+                        if !alive.is_empty() {
+                            log::error!(
+                                "rclone left by an earlier session is still running: {alive:?}"
+                            );
+                        }
+                        alive
+                    }
+                    None => vec![],
+                }
+            })
+            .await
     }
 
     pub fn binary(&self) -> &Path {
@@ -220,11 +260,12 @@ impl RcloneRunner {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        // Own process group with a hidden console, so Cancel and Quit can interrupt it
+        // gracefully (CTRL_BREAK, see `terminate`).
         #[cfg(windows)]
-        {
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
+        cmd.creation_flags(
+            super::winproc::CREATE_NO_WINDOW | super::winproc::CREATE_NEW_PROCESS_GROUP,
+        );
         #[cfg(unix)]
         cmd.process_group(0);
         cmd
@@ -273,6 +314,18 @@ impl RcloneRunner {
                 return out;
             }
         };
+
+        // rclone must not outlive the app, even after a crash (design D14).
+        let pid = child.id();
+        if let (Some(f), Some(pid)) = (&self.pids, pid) {
+            f.add(pid, &self.binary);
+        }
+        #[cfg(windows)]
+        if let Some(h) = child.raw_handle() {
+            if !super::winproc::kill_with_app(h) {
+                log::warn!("could not tie rclone to the app's lifetime");
+            }
+        }
 
         let (line_tx, mut line_rx) = tokio::sync::mpsc::unbounded_channel::<(bool, String)>();
         let stdout = child.stdout.take().expect("piped stdout");
@@ -379,6 +432,10 @@ impl RcloneRunner {
                 }
             }
         }
+        // The loop ends only once the child was reaped.
+        if let (Some(f), Some(pid)) = (&self.pids, pid) {
+            f.remove(pid);
+        }
         let _ = r1.await;
         let _ = r2.await;
         out.ended = Some(Instant::now());
@@ -404,13 +461,19 @@ impl RcloneRunner {
 impl Engine for RcloneRunner {
     async fn run(&self, spec: RunSpec) -> RunOutput {
         let _guard = self.engine_lock.lock().await;
+        self.clear_leftovers().await;
         self.run_locked(spec).await
         // `_guard` is released only after the child was reaped inside run_locked.
     }
 
     async fn with_lock<T: Send>(&self, f: impl FnOnce() -> T + Send) -> T {
         let _guard = self.engine_lock.lock().await;
+        self.clear_leftovers().await;
         f()
+    }
+
+    fn leftovers_alive(&self) -> bool {
+        self.leftovers.get().is_some_and(|v| !v.is_empty())
     }
 
     fn engine_error(&self) -> Option<String> {
@@ -422,7 +485,8 @@ impl Engine for RcloneRunner {
     }
 }
 
-/// Stop a child: SIGINT then SIGKILL after `grace` on Unix; TerminateProcess on Windows.
+/// Stop a child: an interrupt first (SIGINT to its group on Unix, CTRL_BREAK on Windows), then a
+/// hard kill if it is still running after `grace`.
 pub async fn terminate(
     child: &mut Child,
     grace: Duration,
@@ -439,8 +503,16 @@ pub async fn terminate(
             }
         }
     }
-    #[cfg(not(unix))]
-    let _ = grace;
+    #[cfg(windows)]
+    {
+        if let Some(pid) = child.id() {
+            if super::winproc::send_ctrl_break(pid) {
+                if let Ok(st) = tokio::time::timeout(grace, child.wait()).await {
+                    return st;
+                }
+            }
+        }
+    }
     let _ = child.start_kill();
     child.wait().await
 }

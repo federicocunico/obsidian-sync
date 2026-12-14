@@ -420,14 +420,21 @@ async fn interrupt(r: &Rig, grace: Duration) {
     assert_ne!(copied, BIG, "transfer was interrupted");
 }
 
-/// Quit/cancel path on Unix: SIGINT lets bisync shut down gracefully (lock released).
-#[cfg(unix)]
+/// Quit/cancel path: SIGINT on Unix, CTRL_BREAK on Windows, lets bisync shut down gracefully,
+/// releasing its own lock (no stale-lock cleanup needed before the next run).
 #[tokio::test]
 async fn graceful_cancel_mid_transfer_recovers_without_resync() {
     let r = rig();
     baseline(&r).await;
     tick().await;
     interrupt(&r, om_lib::sync::coordinator::CANCEL_GRACE).await;
+    let locks: Vec<_> = std::fs::read_dir(&r.ctx.workdir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".lck"))
+        .collect();
+    assert!(locks.is_empty(), "bisync left its lock: {locks:?}");
     let s = run(&r, Job::Sync("v".into(), SyncKind::Manual)).await;
     assert_eq!(s.outcome, Outcome::Success, "{s:?}");
     assert_eq!(std::fs::metadata(r.p2.join("big.bin")).unwrap().len(), BIG);

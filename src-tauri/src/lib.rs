@@ -50,7 +50,10 @@ pub fn run() {
             };
             paths.ensure()?;
             let binary = sidecar_path().ok_or("cannot resolve the application directory")?;
-            let runner = Arc::new(RcloneRunner::new(binary, paths.rclone_conf()));
+            let runner = Arc::new(
+                RcloneRunner::new(binary, paths.rclone_conf())
+                    .with_pid_file(paths.data_dir.join("rclone.pids")),
+            );
             let core = Arc::new(AppCore::new(paths, config::Config::default(), runner));
             app.manage(core.clone());
             let handles = tray::build(app.handle())?;

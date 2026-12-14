@@ -312,11 +312,17 @@ impl<E: Engine, P: ContextProvider> EngineExecutor<E, P> {
         // and single-instance rules out a second app process. rclone v1.76 discards its
         // listings when it finds an *expired* lock (forcing a resync), but recovers cleanly
         // with --recover when the lock is simply gone, so remove it before running.
+        // Unless an rclone left by an earlier session could not be stopped (design D14).
         let workdir = sctx.workdir.clone();
-        let removed = self
-            .engine
-            .with_lock(move || remove_stale_locks(&workdir))
-            .await;
+        self.engine.with_lock(|| ()).await;
+        let removed = if self.engine.leftovers_alive() {
+            log::warn!("an earlier rclone is still running: bisync locks are kept");
+            vec![]
+        } else {
+            self.engine
+                .with_lock(move || remove_stale_locks(&workdir))
+                .await
+        };
         if !removed.is_empty() {
             log::warn!("removed stale bisync lock(s) left by an interrupted run: {removed:?}");
             let _ = std::fs::OpenOptions::new()
