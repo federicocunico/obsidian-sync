@@ -48,13 +48,13 @@
 - [x] 8.2 Implement the graceful Windows stop in `runner::terminate` with the grace fallback, per 8.1. Verify the integration test (`cargo test --features integration`, run by `ci.yml`): cancelling a long local↔local bisync leaves no `.lck`, and the next run succeeds without a resync.
 - [x] 8.3 Assign each Windows child to a `KILL_ON_JOB_CLOSE` job object (`windows-sys` features). Verify a Windows-only test that dropping the job handle ends the child.
 - [x] 8.4 Add the pid file (`<data_dir>/rclone.pids`: pid, start time, exe path) and stop live, matching leftovers at startup before the first job. Remove locks only when no live owner remains. Verify Unix and Windows tests with a dummy long-running child, including a reused pid whose exe does not match, which must not be killed.
-- [ ] 8.5 Replace `Rejected(Coalesced)` with shared result senders in the coordinator. Verify coordinator tests: two pre-launch requests both receive the run's result, and `prelaunch_and_open` opens Obsidian once without showing recovery.
-- [ ] 8.6 Record `fp_at_start` at dispatch and use it for the baseline. If the fingerprint changed meanwhile, mark NeedsResync. Verify a coordinator test that changes filters during a resync.
+- [x] 8.5 Replace `Rejected(Coalesced)` with shared result senders in the coordinator. Verify coordinator tests: two pre-launch requests both receive the run's result, and `prelaunch_and_open` opens Obsidian once without showing recovery.
+- [x] 8.6 Record `fp_at_start` at dispatch and use it for the baseline. If the fingerprint changed meanwhile, pause with `BaselineChanged` (guided resync, as for any settings change). Verify a coordinator test that changes filters during a resync.
 
 ## 9. Run history (D17)
 
-- [ ] 9.1 Change `retain()` to keep 50 per vault plus 14 days, with a total cap of 2,000. Verify tests with 3 vaults × 20,000 runs (cap held, each vault keeps 50), and that the logs of dropped runs are deleted.
-- [ ] 9.2 Make `list()` return a `Result`. An unreadable index makes `append` fail without writing, and the summary is retried on the next append. An unparseable index is renamed to `index.json.bad-<ts>`. Verify tests for missing, unreadable (permission-denied file) and corrupt indexes.
+- [x] 9.1 Change `retain()` to keep 50 per vault plus 14 days, with a total cap of 2,000. Verify tests with 3 vaults × 20,000 runs (cap held, each vault keeps 50), and that the logs of dropped runs are deleted.
+- [x] 9.2 Make `list()` return a `Result`. An unreadable index makes `append` fail without writing, and the summary is retried on the next append. An unparseable index is renamed to `index.json.corrupt-<ts>`. Verify tests for missing, unreadable (permission-denied file) and corrupt indexes.
 
 ## 10. Integration
 

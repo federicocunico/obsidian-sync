@@ -140,6 +140,7 @@ mod tests {
             hazards: vec![],
             preview: None,
             log_file: "l".into(),
+            vault: None,
         }
     }
     fn p() -> Job {

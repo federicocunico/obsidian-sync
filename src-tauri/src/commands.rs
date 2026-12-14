@@ -33,7 +33,6 @@ pub fn rejection_text(r: &Rejection) -> String {
     match r {
         Rejection::Paused(p) => format!("Automatic sync is paused ({})", pause_text(*p)),
         Rejection::Skipped => "A sync is already running".into(),
-        Rejection::Coalesced => "Merged with a sync that was already queued".into(),
         Rejection::NotConfigured => "Finish setup first".into(),
         Rejection::ShuttingDown => "Obsidian Manager is quitting".into(),
         Rejection::EngineMissing => crate::rclone::runner::ENGINE_MISSING.into(),

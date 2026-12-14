@@ -638,6 +638,10 @@ pub async fn boot(app: AppHandle, core: Arc<AppCore>) {
 /// Pre-launch sync of a vault, then open Obsidian on it; on failure, show the decision screen.
 pub async fn prelaunch_and_open(app: AppHandle, core: Arc<AppCore>, vault: String) {
     show_route(&app, &format!("#/status?vault={vault}"));
+    // Already syncing this vault to open it: that run opens Obsidian once.
+    let Some(_launching) = core.prelaunching.begin(&vault) else {
+        return;
+    };
     set_boot(
         &app,
         &core,

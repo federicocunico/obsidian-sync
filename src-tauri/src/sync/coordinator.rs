@@ -124,8 +124,6 @@ pub enum Rejection {
     Paused(PauseReason),
     /// Periodic tick while that vault is busy or queued.
     Skipped,
-    /// Merged into an already queued request.
-    Coalesced,
     NotConfigured,
     ShuttingDown,
     EngineMissing,
@@ -364,7 +362,11 @@ pub const TRANSIENT_NOTIFY_AT: u32 = 3;
 
 struct Active {
     job: Job,
-    reply: Option<oneshot::Sender<JobResult>>,
+    /// Every request the run answers: merged requests share its result (design D15).
+    replies: Vec<oneshot::Sender<JobResult>>,
+    /// The vault's fingerprint when the job started: what a resync's baseline reflects
+    /// (design D16).
+    fp_at_start: Option<String>,
     cancel: Arc<watch::Sender<Option<Duration>>>,
 }
 
@@ -697,7 +699,7 @@ impl<E: Executor, C: Clock> Inner<E, C> {
             .cloned();
         if let Some(id) = next {
             self.quit_finals.remove(&id);
-            self.start(Job::Sync(id, SyncKind::Final), None, done);
+            self.start(Job::Sync(id, SyncKind::Final), vec![], done);
             self.arm_quit_timer(budget);
         }
     }
@@ -763,7 +765,7 @@ impl<E: Executor, C: Clock> Inner<E, C> {
                 return Self::reject(reply, Rejection::Skipped);
             }
             if self.active.is_none() && self.pending.is_empty() {
-                return self.start(job, reply, done);
+                return self.start(job, reply.into_iter().collect(), done);
             }
             let kind = if kind == SyncKind::PreLaunch {
                 SyncKind::Manual
@@ -789,7 +791,7 @@ impl<E: Executor, C: Clock> Inner<E, C> {
             return;
         }
         if self.active.is_none() {
-            return self.start(job, reply, done);
+            return self.start(job, reply.into_iter().collect(), done);
         }
         self.queue.push_back((job, reply));
     }
@@ -797,7 +799,7 @@ impl<E: Executor, C: Clock> Inner<E, C> {
     fn start(
         &mut self,
         job: Job,
-        reply: Option<oneshot::Sender<JobResult>>,
+        replies: Vec<oneshot::Sender<JobResult>>,
         done: &mpsc::UnboundedSender<Done>,
     ) {
         let (ctx_tx, ctx_rx) = watch::channel(None);
@@ -821,9 +823,11 @@ impl<E: Executor, C: Clock> Inner<E, C> {
             cancel: ctx_rx,
             progress,
         };
+        let fp_at_start = job.vault().and_then(|id| (self.hooks.fingerprint)(id));
         self.active = Some(Active {
             job: job.clone(),
-            reply,
+            replies,
+            fp_at_start,
             cancel,
         });
         self.publish();
@@ -854,15 +858,10 @@ impl<E: Executor, C: Clock> Inner<E, C> {
                 }
                 continue;
             }
-            let mut replies = replies.into_iter();
-            let first = replies.next();
-            for r in replies {
-                let _ = r.send(JobResult::Rejected(Rejection::Coalesced));
-            }
-            return self.start(Job::Sync(id, kind), first, done);
+            return self.start(Job::Sync(id, kind), replies, done);
         }
         if let Some((job, reply)) = self.queue.pop_front() {
-            self.start(job, reply, done);
+            self.start(job, reply.into_iter().collect(), done);
         }
     }
 
@@ -873,7 +872,8 @@ impl<E: Executor, C: Clock> Inner<E, C> {
             _ => None,
         };
         if let (Some(s), Some(id)) = (&summary, job.vault().map(String::from)) {
-            self.apply_outcome(&id, &job, s);
+            let fp = active.as_ref().and_then(|a| a.fp_at_start.clone());
+            self.apply_outcome(&id, &job, s, fp);
             let ct = self
                 .vaults
                 .get(&id)
@@ -885,8 +885,10 @@ impl<E: Executor, C: Clock> Inner<E, C> {
                 consecutive_transient: ct,
             });
         }
-        if let Some(Active { reply: Some(r), .. }) = active {
-            let _ = r.send(result);
+        if let Some(a) = active {
+            for r in a.replies {
+                let _ = r.send(result.clone());
+            }
         }
         if let Some(waiters) = job.vault().and_then(|v| self.retire_waiters.remove(v)) {
             for w in waiters {
@@ -917,9 +919,9 @@ impl<E: Executor, C: Clock> Inner<E, C> {
         rt.state.unresolved_conflicts != before
     }
 
-    fn apply_outcome(&mut self, id: &str, job: &Job, s: &RunSummary) {
+    /// `fp_at_start`: the vault's fingerprint when the job started.
+    fn apply_outcome(&mut self, id: &str, job: &Job, s: &RunSummary, fp_at_start: Option<String>) {
         let now = self.clock.now();
-        let fp = (self.hooks.fingerprint)(id);
         let Some(rt) = self.vaults.get_mut(id) else {
             return;
         };
@@ -943,9 +945,10 @@ impl<E: Executor, C: Clock> Inner<E, C> {
         } else if o.is_success() && matches!(job, Job::Resync(_) | Job::ForceDeletions(_)) {
             rt.state.paused = None;
         }
-        if matches!(job, Job::Resync(_)) && o.is_success() {
+        let resynced = matches!(job, Job::Resync(_)) && o.is_success();
+        if resynced {
             rt.state.initialized = true;
-            rt.state.baseline_fingerprint = fp;
+            rt.state.baseline_fingerprint = fp_at_start;
         }
         if matches!(job, Job::Sync(_, SyncKind::Final)) {
             rt.final_retry_pending = !o.is_success();
@@ -961,6 +964,10 @@ impl<E: Executor, C: Clock> Inner<E, C> {
         self.update_conflicts(id, &s.conflicts);
         if let Some(rt) = self.vaults.get(id) {
             (self.hooks.save_state)(id, &rt.state);
+        }
+        if resynced {
+            // Settings changed while it ran: that baseline is already out of date.
+            self.refresh_initialized(id);
         }
         self.refresh_initialized(id);
     }
@@ -1054,6 +1061,7 @@ mod tests {
             hazards: vec![],
             preview: None,
             log_file: "x.log".into(),
+            vault: None,
         }
     }
 
@@ -1176,6 +1184,8 @@ mod tests {
         interval: Arc<Mutex<HashMap<String, Duration>>>,
         /// Conflict copies the user deleted (`conflict_copy_exists` is false for them).
         gone: Arc<Mutex<HashSet<String>>>,
+        /// The vaults' current fingerprint (filters and settings).
+        fp: Arc<Mutex<String>>,
     }
 
     fn initialized_state() -> State {
@@ -1207,6 +1217,8 @@ mod tests {
         let ids: Vec<String> = vaults.iter().map(|(id, _)| id.to_string()).collect();
         let gone: Arc<Mutex<HashSet<String>>> = Arc::default();
         let gone2 = gone.clone();
+        let fp = Arc::new(Mutex::new("fp".to_string()));
+        let fp2 = fp.clone();
         let (e2, s2, s3, i2) = (
             events.clone(),
             saved.clone(),
@@ -1227,7 +1239,7 @@ mod tests {
                     CLOSED_INTERVAL
                 }
             }),
-            fingerprint: Box::new(|_| Some("fp".into())),
+            fingerprint: Box::new(move |_| Some(fp2.lock().unwrap().clone())),
             conflict_copy_exists: Box::new(move |_, p| !gone2.lock().unwrap().contains(p)),
         };
         let h = spawn(
@@ -1245,6 +1257,7 @@ mod tests {
             saved,
             interval,
             gone,
+            fp,
         }
     }
 
@@ -1291,6 +1304,39 @@ mod tests {
             r.fake.release();
             settle().await;
         }
+        assert_eq!(
+            r.fake.log(),
+            vec![
+                "start periodic:v",
+                "end periodic:v",
+                "start manual:v",
+                "end manual:v"
+            ]
+        );
+    }
+
+    /// Two pre-launch requests merged into one run both get its result (design D15): the
+    /// second launch opens Obsidian instead of seeing a "merged" rejection.
+    #[tokio::test]
+    async fn merged_requests_share_the_run_result() {
+        let r = rig(false, initialized_state());
+        r.h.submit(sync("v", SyncKind::Periodic));
+        settle().await;
+        let h1 = r.h.clone();
+        let h2 = r.h.clone();
+        let a = tokio::spawn(async move { h1.request(sync("v", SyncKind::PreLaunch)).await });
+        let b = tokio::spawn(async move { h2.request(sync("v", SyncKind::PreLaunch)).await });
+        settle().await;
+        for _ in 0..3 {
+            r.fake.release();
+            settle().await;
+        }
+        let (a, b) = (a.await.unwrap(), b.await.unwrap());
+        assert!(
+            matches!(&a, JobResult::Run(s) if s.outcome == Outcome::Success),
+            "{a:?}"
+        );
+        assert_eq!(a, b);
         assert_eq!(
             r.fake.log(),
             vec![
@@ -1766,6 +1812,33 @@ mod tests {
             r.h.request(sync("v", SyncKind::Manual)).await,
             JobResult::Run(_)
         ));
+    }
+
+    /// A filter change while a resync runs: the baseline records the settings the run used,
+    /// so the vault asks for another resync instead of trusting a mismatched baseline.
+    #[tokio::test]
+    async fn filters_changed_during_resync_need_another_resync() {
+        let r = rig(false, State::default());
+        r.h.submit(Job::Resync("v".into()));
+        settle().await;
+        *r.fp.lock().unwrap() = "fp-new".into();
+        r.h.config_changed();
+        settle().await;
+        r.fake.release();
+        settle().await;
+        let saved = r.saved.lock().unwrap()["v"].clone();
+        assert_eq!(saved.baseline_fingerprint.as_deref(), Some("fp"));
+        assert_eq!(saved.paused, Some(PauseReason::BaselineChanged));
+        assert!(!r.h.status().vault("v").unwrap().initialized);
+        // Without a change, the resync's baseline matches and the vault is ready.
+        r.h.submit(Job::Resync("v".into()));
+        settle().await;
+        r.fake.release();
+        settle().await;
+        let saved = r.saved.lock().unwrap()["v"].clone();
+        assert_eq!(saved.baseline_fingerprint.as_deref(), Some("fp-new"));
+        assert_eq!(saved.paused, None);
+        assert!(r.h.status().vault("v").unwrap().initialized);
     }
 
     #[tokio::test]

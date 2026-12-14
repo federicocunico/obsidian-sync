@@ -166,17 +166,18 @@ Alternative: run `rclone lsf -R` on the remote after each sync. That is a second
   The approach is checked by the graceful-cancel integration test, which now also runs on the Windows CI runner and asserts that bisync leaves no lock. If the interrupt cannot be sent, or rclone ignores it for `grace`, `terminate` falls back to TerminateProcess (today's behavior).
 
 ### D15. Merged requests share one result
-The coordinator's pending-job entry holds `Vec<oneshot::Sender<JobResult>>`. A merged request adds its sender, and all senders get the job's result. `Rejection::Coalesced` is removed. `prelaunch_and_open` then naturally waits.
+The coordinator's pending-job entry holds `Vec<oneshot::Sender<JobResult>>`. A merged request adds its sender, and all senders get the job's result. `Rejection::Coalesced` is removed. `prelaunch_and_open` then naturally waits; a second launch of a vault whose pre-launch sync is already in progress returns at once (an in-flight set in `AppCore`), so Obsidian is opened once.
 
 ### D16. Baseline fingerprint taken at start
-The coordinator stores `fp_at_start` with the running job, from `hooks.fingerprint(id)` at dispatch. On success it records that value. If the vault's current fingerprint differs from `fp_at_start` when the job ends, the vault goes to NeedsResync (filters changed), as the existing "Filter change requires resync" requirement says.
+The coordinator stores `fp_at_start` with the running job, from `hooks.fingerprint(id)` at dispatch. On success it records that value. If the vault's current fingerprint differs from `fp_at_start` when the job ends, the vault is paused with `BaselineChanged` (settings changed, guided resync), the same pause a settings change outside a run gives, as the existing "Filter change requires resync" requirement says.
 
 ### D17. Run index cap and safe reads
 - `retain()` keeps the newest 50 per vault plus everything newer than 14 days, then drops the oldest entries beyond 2,000 that are not among a vault's newest 50. Logs of dropped runs are deleted as today.
 - `list()` returns a `Result`:
   - missing file: empty list;
-  - unreadable file (I/O error): `append` fails without writing; the coordinator keeps the summary in memory and retries on the next append;
-  - unparseable file: renamed to `index.json.bad-<timestamp>`, and a new index is started.
+  - unreadable file (I/O error): `append` fails without writing; the run log keeps the summary in memory (still listed) and writes it with the next append that succeeds;
+  - unparseable file: renamed to `index.json.corrupt-<timestamp>` (the existing `load_json` rule for every JSON file), and a new index is started.
+- Runs record their vault (`RunSummary.vault`, absent for account validation and older runs, which count as one group).
 
 ### D18. Registry comparison
 `registry::same()`:

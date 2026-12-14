@@ -367,6 +367,7 @@ pub async fn run<E: Engine>(
         hazards: vec![],
         preview: None,
         log_file: diag_file,
+        vault: None,
     };
     let _ = runlog.append(summary);
     report
@@ -632,7 +633,7 @@ mod tests {
         let diag = log.read(rep.diag_file.as_deref().unwrap()).unwrap();
         assert!(diag.contains("step 5 — Write probe"));
         assert!(diag.contains("command:  rclone"));
-        assert_eq!(log.list()[0].kind, "validation");
+        assert_eq!(log.list().unwrap()[0].kind, "validation");
     }
 
     #[tokio::test]

@@ -54,6 +54,32 @@ pub struct AppCore {
     pub test_remote_root: Option<std::path::PathBuf>,
     /// Vaults whose deletion the user cancelled while it waited for a sync to end.
     pub delete_cancelled: Mutex<std::collections::HashSet<String>>,
+    /// Vaults with a pre-launch sync-then-open in progress: a second launch of the same vault
+    /// waits on the first instead of opening Obsidian twice (design D15).
+    pub prelaunching: Arc<InFlight>,
+}
+
+/// A set of keys with work in progress; the guard removes its key when dropped.
+#[derive(Default)]
+pub struct InFlight(Mutex<std::collections::HashSet<String>>);
+
+pub struct InFlightGuard(Arc<InFlight>, String);
+
+impl InFlight {
+    /// `None` when `key` is already in progress.
+    pub fn begin(self: &Arc<Self>, key: &str) -> Option<InFlightGuard> {
+        self.0
+            .lock()
+            .unwrap()
+            .insert(key.to_string())
+            .then(|| InFlightGuard(self.clone(), key.to_string()))
+    }
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        self.0 .0.lock().unwrap().remove(&self.1);
+    }
 }
 
 impl AppCore {
@@ -70,6 +96,7 @@ impl AppCore {
             updates: Default::default(),
             routes: Mutex::default(),
             delete_cancelled: Mutex::new(Default::default()),
+            prelaunching: Default::default(),
             test_remote_root: if cfg!(debug_assertions) {
                 std::env::var_os("OM_E2E_REMOTE_ROOT").map(Into::into)
             } else {
@@ -462,5 +489,20 @@ impl crate::deletion::DeleteOps for AppCore {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod in_flight_tests {
+    use super::*;
+
+    #[test]
+    fn one_launch_per_vault_at_a_time() {
+        let f = Arc::new(InFlight::default());
+        let g = f.begin("v").unwrap();
+        assert!(f.begin("v").is_none());
+        assert!(f.begin("w").is_some());
+        drop(g);
+        assert!(f.begin("v").is_some());
     }
 }

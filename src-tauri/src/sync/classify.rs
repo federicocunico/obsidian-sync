@@ -218,6 +218,10 @@ pub struct RunSummary {
     pub preview: Option<Preview>,
     /// File name inside `runs/`.
     pub log_file: String,
+    /// The vault the run belongs to (run history retention); none for account validation
+    /// and for runs recorded before this field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault: Option<String>,
 }
 
 /// Dry-run preview counts (onboarding spec: initial resync preview).

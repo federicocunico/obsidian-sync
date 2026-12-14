@@ -228,6 +228,10 @@ impl<E: Engine, P: ContextProvider> EngineExecutor<E, P> {
                 vec![],
                 log_file.clone(),
             );
+            let summary = RunSummary {
+                vault: job.vault().map(String::from),
+                ..summary
+            };
             let _ = std::fs::write(
                 &log_path,
                 format!("Vault folder not found: {}\n", sctx.vault.display()),
@@ -420,6 +424,7 @@ impl<E: Engine, P: ContextProvider> EngineExecutor<E, P> {
             log_file,
         );
         summary.preview = preview.clone();
+        summary.vault = job.vault().map(String::from);
         let _ = self.runlog.append(summary.clone());
         (summary, preview)
     }
@@ -453,6 +458,7 @@ impl<E: Engine, P: ContextProvider> EngineExecutor<E, P> {
             hazards,
             preview: None,
             log_file,
+            vault: None,
         }
     }
 }
