@@ -174,6 +174,7 @@ pub fn add_vault(
         extra_excludes: vec![],
         added_at: Some(chrono::Utc::now().to_rfc3339()),
         group_id: None,
+        defaults_version: crate::config::filters::DEFAULTS_CURRENT,
     };
     cfg.vaults.push(vault.clone());
     Ok(vault)

@@ -236,7 +236,7 @@ impl<E: Engine, P: ContextProvider> EngineExecutor<E, P> {
             return (summary, None);
         }
 
-        let hazards: Vec<Hazard> = {
+        let mut hazards: Vec<Hazard> = {
             let vault = sctx.vault.clone();
             let windows = sctx.windows;
             let excludes = sctx.excludes.clone();
@@ -393,6 +393,16 @@ impl<E: Engine, P: ContextProvider> EngineExecutor<E, P> {
                     && (acc.downloads.copies > 0 || unchanged > 0 || overwritten > 0),
             }
         });
+        // Names the local folder cannot hold apart, from bisync's own listing of the remote
+        // (design D10): only after a real run, whose listing is current.
+        if term == Termination::Exited(0) && !opts.dry_run {
+            let workdir = sctx.workdir.clone();
+            hazards.extend(
+                tokio::task::spawn_blocking(move || super::listing::remote_collisions(&workdir))
+                    .await
+                    .unwrap_or_default(),
+            );
+        }
         let mut summary = self.summary(
             id,
             kind,

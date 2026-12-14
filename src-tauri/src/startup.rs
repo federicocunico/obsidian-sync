@@ -141,6 +141,7 @@ mod tests {
             extra_excludes: vec![],
             added_at: None,
             group_id: None,
+            defaults_version: 1,
         }
     }
 

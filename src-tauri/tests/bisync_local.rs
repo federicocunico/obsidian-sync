@@ -77,7 +77,7 @@ fn rig() -> Rig {
     let conf = root.join("rclone.conf");
     std::fs::write(&conf, "").unwrap();
     let filters_file = root.join("filters.txt");
-    std::fs::write(&filters_file, filters::render(&[]).unwrap()).unwrap();
+    std::fs::write(&filters_file, filters::render(1, &[]).unwrap()).unwrap();
     let ctx = SyncContext {
         vault: p1.clone(),
         remote: p2.to_string_lossy().into(),

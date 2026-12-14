@@ -20,15 +20,36 @@ pub enum HazardKind {
     CaseCollision {
         with: String,
     },
-    /// Windows only: a name containing rclone's full-width substitutes.
+    /// Windows only: a name containing full-width characters that rclone may have substituted
+    /// for forbidden ones. Informational: the name may also be genuinely full-width (CJK).
     EncodedName {
         original: String,
+    },
+    /// In the cloud, names in one folder that differ only by letter case (Google Drive and
+    /// Linux peers allow them): a case-insensitive local folder keeps only one.
+    RemoteCaseCollision {
+        with: String,
+    },
+    /// In the cloud, the same name twice with different Unicode normalization (NFC / NFD).
+    RemoteNormalizationCollision {
+        with: String,
+    },
+    /// Path long enough to exceed Windows' 260-character limit inside a typical vault folder.
+    LongPath {
+        length: usize,
     },
     /// Bigger than the provider accepts: skipped by the sync, reported to the user.
     TooLarge {
         size: u64,
         limit: u64,
     },
+}
+
+impl Hazard {
+    /// Whether the hazard puts the vault in the warning state; informational hints do not.
+    pub fn is_warning(&self) -> bool {
+        !matches!(self.kind, HazardKind::EncodedName { .. })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,6 +62,11 @@ pub struct Hazard {
 }
 
 const FORBIDDEN: &[char] = &[':', '*', '?', '"', '<', '>', '|'];
+/// A name character on macOS and Linux, a path separator on Windows.
+const BACKSLASH: char = '\\';
+/// Longest vault-relative path (UTF-16 units) that fits Windows' MAX_PATH of 260 inside a
+/// typical `C:\Users\<name>\Documents\Obsidian\<vault>\` folder (about 60 units).
+pub const LONG_PATH: usize = 200;
 const RESERVED: &[&str] = &[
     "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
     "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
@@ -55,6 +81,7 @@ const FULLWIDTH: &[(char, char)] = &[
     ('＜', '<'),
     ('＞', '>'),
     ('｜', '|'),
+    ('＼', '\\'),
 ];
 
 /// Decode rclone's full-width substitutes (and trailing-dot/space substitutes) to the original.
@@ -88,20 +115,50 @@ pub fn decode_fullwidth(name: &str) -> Option<String> {
 }
 
 pub struct ScanOptions<'a> {
-    /// Returns true for vault-relative paths (with `/`) that are excluded by the filters.
-    pub excluded: &'a dyn Fn(&str) -> bool,
+    /// `(vault-relative path with "/", is_dir)` → excluded by the filters.
+    pub excluded: &'a dyn Fn(&str, bool) -> bool,
     pub windows: bool,
     /// Provider file size limit and the provider's name (design D6).
     pub max_file: Option<(u64, &'a str)>,
 }
 
-/// Simple matcher for the default and user filter patterns, enough to skip excluded paths.
-pub fn filter_matcher(patterns: &[String]) -> impl Fn(&str) -> bool {
-    let regexes: Vec<regex::Regex> = patterns
-        .iter()
-        .filter_map(|p| glob_to_regex(p).ok())
-        .collect();
-    move |rel: &str| regexes.iter().any(|r| r.is_match(rel))
+/// Matcher for the default and user exclusion patterns, following rclone's glob rules
+/// (sync-engine spec: filter matching agrees with the sync engine; design D9). Called with a
+/// vault-relative path (`/` separators) and whether it is a directory: `true` means excluded,
+/// and for a directory that nothing below it is synced either.
+///
+/// - `*` and `?` do not cross `/`; `**` does; `[...]` is a character class; `{a,b}` is an
+///   alternative and `,` is literal outside braces.
+/// - A leading `/` anchors at the vault root; otherwise the pattern matches the path's end.
+/// - A trailing `/` makes a directory rule. Other patterns match files only, so `- Archive`
+///   still syncs the folder `Archive/`; a directory is skipped by a file rule only when the rule
+///   matches everything below it (`Archive/**`).
+pub fn filter_matcher(patterns: &[String]) -> impl Fn(&str, bool) -> bool {
+    let mut files = Vec::new();
+    let mut dirs = Vec::new();
+    for p in patterns {
+        let (body, dir_rule) = match p.strip_suffix('/') {
+            Some(b) => (b, true),
+            None => (p.as_str(), false),
+        };
+        if let Ok(re) = glob_to_regex(body) {
+            if dir_rule {
+                dirs.push(re);
+            } else {
+                files.push(re);
+            }
+        }
+    }
+    move |rel: &str, is_dir: bool| {
+        if is_dir {
+            // Everything below the directory is excluded by a file rule only when the rule
+            // matches any depth: probe with a path no `*`/`?`/class can span.
+            let probe = format!("{rel}/\u{1}/\u{1}");
+            dirs.iter().any(|r| r.is_match(rel)) || files.iter().any(|r| r.is_match(&probe))
+        } else {
+            files.iter().any(|r| r.is_match(rel))
+        }
+    }
 }
 
 fn glob_to_regex(p: &str) -> Result<regex::Regex, regex::Error> {
@@ -109,6 +166,7 @@ fn glob_to_regex(p: &str) -> Result<regex::Regex, regex::Error> {
     let body = p.trim_start_matches('/');
     let mut re = String::new();
     let mut chars = body.chars().peekable();
+    let mut braces = 0;
     while let Some(c) = chars.next() {
         match c {
             '*' if chars.peek() == Some(&'*') => {
@@ -117,16 +175,34 @@ fn glob_to_regex(p: &str) -> Result<regex::Regex, regex::Error> {
             }
             '*' => re.push_str("[^/]*"),
             '?' => re.push_str("[^/]"),
-            '{' => re.push('('),
-            '}' => re.push(')'),
-            ',' => re.push('|'),
-            '[' | ']' => re.push(c),
+            '[' => {
+                // Character class, copied as is up to its closing bracket.
+                re.push('[');
+                for c in chars.by_ref() {
+                    if c == ']' {
+                        break;
+                    }
+                    if c == '\\' {
+                        re.push('\\');
+                    }
+                    re.push(c);
+                }
+                re.push(']');
+            }
+            '{' => {
+                braces += 1;
+                re.push_str("(?:");
+            }
+            '}' if braces > 0 => {
+                braces -= 1;
+                re.push(')');
+            }
+            ',' if braces > 0 => re.push('|'),
             c => re.push_str(&regex::escape(&c.to_string())),
         }
     }
     let prefix = if anchored { "^" } else { "(^|/)" };
-    // A directory pattern also matches everything below it.
-    regex::Regex::new(&format!("{prefix}{re}(/.*)?$"))
+    regex::Regex::new(&format!("{prefix}{re}$"))
 }
 
 pub fn scan(vault: &Path, opts: &ScanOptions<'_>) -> Vec<Hazard> {
@@ -136,18 +212,18 @@ pub fn scan(vault: &Path, opts: &ScanOptions<'_>) -> Vec<Hazard> {
     let walker = WalkDir::new(vault)
         .min_depth(1)
         .into_iter()
-        .filter_entry(|e| {
-            let rel = rel_path(vault, e.path());
-            !(opts.excluded)(&rel)
-        });
+        .filter_entry(|e| !(opts.excluded)(&rel_path(vault, e.path()), e.file_type().is_dir()));
     for entry in walker.flatten() {
         let rel = rel_path(vault, entry.path());
         let name = entry.file_name().to_string_lossy().to_string();
-        let found: Vec<char> = FORBIDDEN
+        let mut found: Vec<char> = FORBIDDEN
             .iter()
             .copied()
             .filter(|c| name.contains(*c))
             .collect();
+        if !opts.windows && name.contains(BACKSLASH) {
+            found.push(BACKSLASH);
+        }
         if !found.is_empty() {
             hazards.push(Hazard {
                 path: rel.clone(),
@@ -190,12 +266,22 @@ pub fn scan(vault: &Path, opts: &ScanOptions<'_>) -> Vec<Hazard> {
                 hint: "This is a reserved device name on Windows".into(),
             });
         }
+        let length = rel.encode_utf16().count();
+        if length > LONG_PATH {
+            hazards.push(Hazard {
+                path: rel.clone(),
+                kind: HazardKind::LongPath { length },
+                hint: format!(
+                    "This path is {length} characters long and may fail on Windows, which allows about {LONG_PATH} inside a vault folder"
+                ),
+            });
+        }
         if opts.windows {
             if let Some(original) = decode_fullwidth(&name) {
                 hazards.push(Hazard {
                     path: rel.clone(),
                     kind: HazardKind::EncodedName { original: original.clone() },
-                    hint: format!("The original name is \"{original}\"; rename it on the machine that created it"),
+                    hint: format!("This name may have been renamed by the sync engine from \"{original}\", which Windows does not allow"),
                 });
             }
         }
@@ -244,12 +330,12 @@ pub fn scan(vault: &Path, opts: &ScanOptions<'_>) -> Vec<Hazard> {
 /// Vault-relative paths of every file named like a bisync conflict copy (`name.conflictN.ext`).
 /// Taken before and after a run: the difference is the run's new copies (design D3). Copies
 /// keep their original modification time, so times cannot tell new copies apart.
-pub fn conflict_files(vault: &Path, excluded: &dyn Fn(&str) -> bool) -> BTreeSet<String> {
+pub fn conflict_files(vault: &Path, excluded: &dyn Fn(&str, bool) -> bool) -> BTreeSet<String> {
     let re = regex::Regex::new(r"\.conflict\d+(\.[^./]+)?$").unwrap();
     WalkDir::new(vault)
         .min_depth(1)
         .into_iter()
-        .filter_entry(|e| !excluded(&rel_path(vault, e.path())))
+        .filter_entry(|e| !excluded(&rel_path(vault, e.path()), e.file_type().is_dir()))
         .flatten()
         .filter(|e| e.file_type().is_file())
         .filter(|e| re.is_match(&e.file_name().to_string_lossy()))
@@ -258,13 +344,13 @@ pub fn conflict_files(vault: &Path, excluded: &dyn Fn(&str) -> bool) -> BTreeSet
 }
 
 /// Number of non-excluded files (used for previews).
-pub fn count_files(vault: &Path, excluded: &dyn Fn(&str) -> bool) -> (u64, u64) {
+pub fn count_files(vault: &Path, excluded: &dyn Fn(&str, bool) -> bool) -> (u64, u64) {
     let mut n = 0;
     let mut bytes = 0;
     for e in WalkDir::new(vault)
         .min_depth(1)
         .into_iter()
-        .filter_entry(|e| !excluded(&rel_path(vault, e.path())))
+        .filter_entry(|e| !excluded(&rel_path(vault, e.path()), e.file_type().is_dir()))
         .flatten()
     {
         if e.file_type().is_file() {
@@ -431,6 +517,33 @@ mod tests {
         assert_eq!(coll.len(), 4, "{coll:?}");
     }
 
+    /// A backslash is a name character on macOS and Linux that Windows will substitute.
+    #[test]
+    #[cfg(unix)]
+    fn backslash_in_a_name() {
+        let d = tempfile::tempdir().unwrap();
+        touch(d.path(), "a\\b.md");
+        let h = scan_dir(d.path(), false);
+        assert_eq!(h.len(), 1, "{h:?}");
+        assert_eq!(h[0].path, "a\\b.md");
+        assert_eq!(h[0].kind, HazardKind::ForbiddenChars { chars: "\\".into() });
+    }
+
+    #[test]
+    fn long_paths_are_reported() {
+        let d = tempfile::tempdir().unwrap();
+        let seg = "x".repeat(60);
+        let long = format!("{seg}/{seg}/{seg}/{}.md", "y".repeat(30));
+        let short = format!("{seg}/ok.md");
+        touch(d.path(), &long);
+        touch(d.path(), &short);
+        let h = scan_dir(d.path(), false);
+        assert_eq!(h.len(), 1, "{h:?}");
+        assert_eq!(h[0].path, long);
+        assert_eq!(h[0].kind, HazardKind::LongPath { length: long.len() });
+        assert!(h[0].is_warning());
+    }
+
     #[test]
     fn windows_fullwidth_decode() {
         let d = tempfile::tempdir().unwrap();
@@ -445,6 +558,10 @@ mod tests {
         assert_eq!(decode_fullwidth("a＊b？"), Some("a*b?".into()));
         assert_eq!(decode_fullwidth("trailing．"), Some("trailing.".into()));
         assert_eq!(decode_fullwidth("plain.md"), None);
+        assert_eq!(decode_fullwidth("a＼b.md"), Some("a\\b.md".into()));
+        // An informational hint, not a warning.
+        assert!(!h[0].is_warning());
+        assert!(h[0].hint.contains("may have been renamed"), "{}", h[0].hint);
         // Not reported on non-Windows scans.
         assert!(scan_dir(d.path(), false).is_empty());
     }
@@ -470,14 +587,141 @@ mod tests {
             "*.pdf".into(),
             ".ogl-probe-*".into(),
         ]);
-        assert!(m(".obsidian/workspace.json"));
-        assert!(!m("sub/.obsidian/workspace.json"));
-        assert!(m(".trash/x/y.md"));
-        assert!(!m("notes/.trash/y.md"));
-        assert!(m("attachments/img/.DS_Store"));
-        assert!(m("docs/a.pdf"));
-        assert!(m(".ogl-probe-123.tmp"));
-        assert!(!m("notes/a.md"));
+        let f = |p: &str| m(p, false);
+        assert!(f(".obsidian/workspace.json"));
+        assert!(!f("sub/.obsidian/workspace.json"));
+        assert!(f(".trash/x/y.md"));
+        assert!(m(".trash", true));
+        assert!(!f("notes/.trash/y.md"));
+        assert!(f("attachments/img/.DS_Store"));
+        assert!(f("docs/a.pdf"));
+        assert!(f(".ogl-probe-123.tmp"));
+        assert!(!f("notes/a.md"));
+        assert!(!m(".obsidian", true));
+    }
+
+    #[test]
+    fn matcher_follows_rclone_globs() {
+        let m = filter_matcher(&[
+            "Notes, old/**".into(),
+            "Archive".into(),
+            "Private/".into(),
+            "*.{png,jpg}".into(),
+            "draft[0-9].md".into(),
+            "a/*".into(),
+            "Café/**".into(),
+        ]);
+        // Comma outside braces is literal.
+        assert!(!m("Notes 2024/a.md", false));
+        assert!(!m("Notes 2024", true));
+        assert!(m("Notes, old/a.md", false));
+        assert!(m("Notes, old", true));
+        // A pattern without `/` matches files: the folder `Archive` still syncs.
+        assert!(!m("Archive", true));
+        assert!(!m("Archive/x.md", false));
+        assert!(m("sub/Archive", false));
+        // Directory rule.
+        assert!(m("Private", true));
+        assert!(m("sub/Private", true));
+        assert!(!m("Private", false));
+        // Braces and classes.
+        assert!(m("img/x.png", false) && m("x.jpg", false) && !m("x.gif", false));
+        assert!(m("draft1.md", false) && !m("drafta.md", false));
+        // `a/*` excludes direct files only: the folder `a/b` is still walked.
+        assert!(m("a/x.md", false));
+        assert!(!m("a/b", true));
+        assert!(!m("a/b/x.md", false));
+        // Non-ASCII.
+        assert!(m("Café/n.md", false));
+    }
+
+    /// Parity with the bundled rclone (design D9): for each pattern, the files the matcher keeps
+    /// are exactly those `rclone lsf` lists with the same filter rule.
+    #[test]
+    fn matcher_agrees_with_rclone() {
+        let Some(bin) = crate::rclone::runner::test_binary() else {
+            eprintln!("bundled rclone not provisioned; skipping");
+            return;
+        };
+        let d = tempfile::tempdir().unwrap();
+        let vault = d.path().join("vault");
+        let files = [
+            "Notes, old/a.md",
+            "Notes 2024/a.md",
+            "Notes/b.md",
+            "Archive/x.md",
+            "sub/Archive",
+            "Private/p.md",
+            "sub/Private/q.md",
+            "img/x.png",
+            "x.jpg",
+            "x.gif",
+            "draft1.md",
+            "drafta.md",
+            "a/x.md",
+            "a/b/y.md",
+            "Café/n.md",
+            "top.md",
+            "deep/er/top.md",
+        ];
+        for f in files {
+            let p = vault.join(f);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, "x").unwrap();
+        }
+        let cfg = d.path().join("rclone.conf");
+        fs::write(&cfg, "").unwrap();
+        let patterns = [
+            "Notes, old/**",
+            "Notes*",
+            "Archive",
+            "Archive/",
+            "Private/",
+            "*.{png,jpg}",
+            "draft[0-9].md",
+            "a/*",
+            "a/**",
+            "/top.md",
+            "top.md",
+            "Café/**",
+            "**/er/**",
+            "?.jpg",
+        ];
+        for pat in patterns {
+            let filters = d.path().join("f.txt");
+            fs::write(&filters, format!("- {pat}\n")).unwrap();
+            let out = std::process::Command::new(&bin)
+                .arg("--config")
+                .arg(&cfg)
+                .args(["lsf", "-R", "--files-only", "--filter-from"])
+                .arg(&filters)
+                .arg(&vault)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let nfc = |s: &str| s.nfc().collect::<String>();
+            let mut rclone: Vec<String> = String::from_utf8(out.stdout)
+                .unwrap()
+                .lines()
+                .map(nfc)
+                .collect();
+            rclone.sort();
+            let m = filter_matcher(&[pat.to_string()]);
+            let mut ours: Vec<String> = WalkDir::new(&vault)
+                .min_depth(1)
+                .into_iter()
+                .filter_entry(|e| !m(&rel_path(&vault, e.path()), e.file_type().is_dir()))
+                .flatten()
+                .filter(|e| e.file_type().is_file())
+                .map(|e| nfc(&rel_path(&vault, e.path())))
+                .collect();
+            ours.sort();
+            assert_eq!(ours, rclone, "pattern {pat:?}");
+        }
     }
 
     #[test]
@@ -487,7 +731,7 @@ mod tests {
         touch(d.path(), "sub/n.conflict12.md");
         touch(d.path(), "n.md");
         touch(d.path(), ".trash/t.conflict1.md");
-        let m = |p: &str| p == ".trash";
+        let m = |p: &str, _: bool| p == ".trash";
         let v: Vec<_> = conflict_files(d.path(), &m).into_iter().collect();
         assert_eq!(v, vec!["n.conflict1.md", "sub/n.conflict12.md"]);
     }

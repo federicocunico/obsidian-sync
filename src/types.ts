@@ -14,7 +14,7 @@ export interface MatchedCause { rule_id: string; outcome: Outcome; cause: string
 export interface Conflict { path: string; copies: string[] }
 export interface Hazard {
   path: string; kind: string; hint: string; original?: string; with?: string; chars?: string; name?: string;
-  size?: number; limit?: number;
+  size?: number; limit?: number; length?: number;
 }
 export interface DirectionCounts { copies: number; deletes: number; names: string[] }
 export interface Preview { uploads: DirectionCounts; downloads: DirectionCounts; unchanged: number; local_files: number; both_sides_non_empty: boolean }

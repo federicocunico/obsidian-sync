@@ -254,6 +254,14 @@ pub struct Vault {
     /// Display-only library group; an unknown id reads as ungrouped.
     #[serde(default)]
     pub group_id: Option<String>,
+    /// Version of the default exclusions the vault was created with (`config::filters`).
+    /// Missing in older configs: 1, so their filters file, and bisync baseline, do not change.
+    #[serde(default = "default_defaults_version")]
+    pub defaults_version: u32,
+}
+
+fn default_defaults_version() -> u32 {
+    1
 }
 
 fn default_interval() -> u32 {
@@ -615,6 +623,16 @@ mod tests {
         assert!(many.validated().is_err());
     }
 
+    /// Vaults saved before default-exclusion versions keep version 1 (unchanged filters).
+    #[test]
+    fn older_vaults_keep_default_exclusions_version_1() {
+        let c: Config = serde_json::from_str(
+            r#"{"schema_version":2,"vaults":[{"id":"v","name":"V","account_id":"a","remote_path":"O/V","local_path":"/v"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(c.vaults[0].defaults_version, 1);
+    }
+
     #[test]
     fn deleting_a_group_ungroups_its_vaults_and_unknown_ids_read_as_ungrouped() {
         let mut c: Config = serde_json::from_str(
@@ -723,6 +741,7 @@ mod tests {
                 extra_excludes: vec![],
                 added_at: None,
                 group_id: None,
+                defaults_version: 1,
             }],
             ..Config::default()
         }

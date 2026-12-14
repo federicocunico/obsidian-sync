@@ -286,6 +286,7 @@ mod tests {
                 extra_excludes: vec!["*.pdf".into()],
                 added_at: None,
                 group_id: None,
+                defaults_version: 1,
             }],
             last_used_vault: Some("v1".into()),
             library: Default::default(),

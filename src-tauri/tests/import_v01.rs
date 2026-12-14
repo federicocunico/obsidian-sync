@@ -120,7 +120,7 @@ async fn imported_vault_syncs_without_resync() {
         }]
     });
     std::fs::write(old.config_json(), v1_config.to_string()).unwrap();
-    let filters_txt = filters::render(&["*.tmp".to_string()]).unwrap();
+    let filters_txt = filters::render(1, &["*.tmp".to_string()]).unwrap();
     std::fs::write(old.filters_txt(), &filters_txt).unwrap();
 
     // v0.1 initial resync, with its global workdir and filters file.

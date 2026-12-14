@@ -1,5 +1,5 @@
 // Pure presentation helpers (unit-tested with Vitest).
-import type { Boot, CoordStatus, DeleteScope, DropOutcome, Outcome, PauseReason, Profile, Progress, RemoteEntry, RunSummary, StepStatus, Vault, VaultStatus } from "./types";
+import type { Boot, CoordStatus, DeleteScope, DropOutcome, Hazard, Outcome, PauseReason, Profile, Progress, RemoteEntry, RunSummary, StepStatus, Vault, VaultStatus } from "./types";
 import { S } from "./strings";
 
 export function bytes(n: number | null | undefined): string {
@@ -128,6 +128,11 @@ export function progressText(p: Progress): string {
 
 export interface Badge { tone: Tone | "sync"; label: string }
 
+/** Hazards that put a vault in the warning state; "may have been renamed" hints do not. */
+export function isWarningHazard(h: Hazard): boolean {
+  return h.kind !== "encoded_name";
+}
+
 /** A vault card's badge: syncing, needs attention, warning, synced at, not synced. */
 export function vaultBadge(c: CoordStatus | null, v: VaultStatus | undefined): Badge {
   if (!v) return { tone: "info", label: S.vault.notSynced };
@@ -141,7 +146,7 @@ export function vaultBadge(c: CoordStatus | null, v: VaultStatus | undefined): B
   // copies are gone (conflict-tracking spec).
   if (v.last.outcome === "Success" || v.last.outcome === "SuccessWithConflicts") {
     if (v.unresolved_conflicts?.length) return { tone: "warn", label: `${S.vault.syncedAt(t)} · ${S.vault.conflicts}` };
-    return v.last.hazards.length ? { tone: "warn", label: `${S.vault.syncedAt(t)} · ${S.vault.warnings}` } : { tone: "ok", label: S.vault.syncedAt(t) };
+    return v.last.hazards.some(isWarningHazard) ? { tone: "warn", label: `${S.vault.syncedAt(t)} · ${S.vault.warnings}` } : { tone: "ok", label: S.vault.syncedAt(t) };
   }
   return outcomeTone(v.last.outcome) === "warn" ? { tone: "warn", label: S.vault.retry } : { tone: "error", label: S.vault.attention };
 }

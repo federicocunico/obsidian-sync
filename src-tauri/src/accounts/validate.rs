@@ -465,7 +465,7 @@ async fn quota_step(ctx: &ValidateContext, q: Option<Quota>, t: Instant) -> Step
             Some(v) => {
                 let v = v.clone();
                 tokio::task::spawn_blocking(move || {
-                    crate::sync::preflight::count_files(&v, &|_| false).1
+                    crate::sync::preflight::count_files(&v, &|_, _| false).1
                 })
                 .await
                 .unwrap_or(0)

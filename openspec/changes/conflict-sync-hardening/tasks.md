@@ -26,11 +26,11 @@
 
 ## 5. Filters and hazards (D9, D10, D11, D12)
 
-- [ ] 5.1 Rewrite `glob_to_regex` and `filter_matcher` after rclone's glob rules, with an `is_dir`-aware matcher used by the hazard walk, `count_files` and the conflict snapshots. Verify unit tests for comma, braces, trailing `/`, `/**` and anchoring.
-- [ ] 5.2 Add a parity test (`--features integration`, bundled rclone): `rclone lsf -R --filters-file` against the matcher on a fixture tree for the pattern table in D9. Verify it passes in `make check`.
-- [ ] 5.3 Add `\` to FORBIDDEN on non-Windows, `＼` to `decode_fullwidth`, the `LongPath` hazard (more than 200 UTF-16 units), and turn `EncodedName` into an info-level "may have been renamed" hint. Verify preflight tests for each case, with the `\` test under `cfg(not(windows))`.
-- [ ] 5.4 Capture a bisync workdir with a `.path2.lst` from rclone v1.76. Parse the quoted path column tolerantly, and report remote case and NFC collisions as hazards with `side: remote`. Verify tests: `Notes/Idea.md` + `Notes/idea.md` and NFC/NFD `Café.md` are reported, and a garbled line is skipped. Document the re-recording rule in the fixtures README.
-- [ ] 5.5 Version the default exclusions (v2 adds `desktop.ini`, `._*`, `Icon\r`) and store `defaults_version` per vault (missing = v1). Verify tests: the filters file of an existing vault is byte-identical, a new vault gets v2, and the existing vault's fingerprint is unchanged.
+- [x] 5.1 Rewrite `glob_to_regex` and `filter_matcher` after rclone's glob rules, with an `is_dir`-aware matcher used by the hazard walk, `count_files` and the conflict snapshots. Verify unit tests for comma, braces, trailing `/`, `/**` and anchoring.
+- [x] 5.2 Add a parity test (`--features integration`, bundled rclone): `rclone lsf -R --filters-file` against the matcher on a fixture tree for the pattern table in D9. Verify it passes in `make check`.
+- [x] 5.3 Add `\` to FORBIDDEN on non-Windows, `＼` to `decode_fullwidth`, the `LongPath` hazard (more than 200 UTF-16 units), and turn `EncodedName` into an info-level "may have been renamed" hint. Verify preflight tests for each case, with the `\` test under `cfg(not(windows))`.
+- [x] 5.4 Capture a bisync workdir with a `.path2.lst` from rclone v1.76. Parse the quoted path column tolerantly, and report remote case and NFC collisions as hazards with `side: remote`. Verify tests: `Notes/Idea.md` + `Notes/idea.md` and NFC/NFD `Café.md` are reported, and a garbled line is skipped. Document the re-recording rule in the fixtures README.
+- [x] 5.5 Version the default exclusions (v2 adds `desktop.ini`, `._*`, `Icon\r`) and store `defaults_version` per vault (missing = v1). Verify tests: the filters file of an existing vault is byte-identical, a new vault gets v2, and the existing vault's fingerprint is unchanged.
 
 ## 6. Vault library checks (D13)
 

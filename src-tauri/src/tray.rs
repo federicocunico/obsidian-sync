@@ -55,7 +55,9 @@ pub fn describe_vault(s: &Status, v: &VaultStatus, name: &str) -> (TrayState, St
             (TrayState::Warning, format!("{name} — {time}, conflicts"))
         }
         // The run's conflicts were resolved since: it reads as a plain success.
-        Outcome::Success | Outcome::SuccessWithConflicts if last.hazards.is_empty() => {
+        Outcome::Success | Outcome::SuccessWithConflicts
+            if !last.hazards.iter().any(|h| h.is_warning()) =>
+        {
             (TrayState::Ok, format!("{name} — {time} ✓"))
         }
         Outcome::Success | Outcome::SuccessWithConflicts => (

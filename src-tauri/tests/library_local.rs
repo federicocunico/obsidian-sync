@@ -63,6 +63,7 @@ fn vault(id: &str, local: &Path) -> Vault {
         extra_excludes: vec![],
         added_at: None,
         group_id: None,
+        defaults_version: 2,
     }
 }
 
@@ -112,7 +113,7 @@ fn rig() -> Rig {
     for v in &cfg.vaults {
         std::fs::write(
             paths.vault_filters(&v.id),
-            filters::render(&v.extra_excludes).unwrap(),
+            filters::render(v.defaults_version, &v.extra_excludes).unwrap(),
         )
         .unwrap();
     }

@@ -166,6 +166,7 @@ fn do_import(old: &AppPaths, new: &AppPaths, old_cfg: &v1::Config) -> io::Result
             extra_excludes: old_cfg.sync.extra_excludes.clone(),
             added_at: None,
             group_id: None,
+            defaults_version: 1,
         };
 
         // Filters: copied verbatim together with bisync's `.md5` sidecar.
@@ -242,7 +243,7 @@ mod tests {
         fs::write(old.config_json(), serde_json::to_vec(&cfg).unwrap()).unwrap();
         fs::write(old.rclone_conf(), "[p_p1]\ntype = dropbox\ntoken = {}\n").unwrap();
         fs::write(old.credentials_dir().join("p2.client.json"), "{}").unwrap();
-        let filters = crate::config::filters::render(&["*.pdf".into()]).unwrap();
+        let filters = crate::config::filters::render(1, &["*.pdf".into()]).unwrap();
         fs::write(old.filters_txt(), &filters).unwrap();
         fs::write(md5_path(&old.filters_txt()), "abc").unwrap();
         fs::create_dir_all(old.bisync_workdir()).unwrap();

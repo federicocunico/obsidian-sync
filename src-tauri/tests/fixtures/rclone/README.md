@@ -30,3 +30,8 @@ Re-record every fixture whenever `rclone.version` changes.
 
 `resync-dry-dirs.log` was captured by the launcher itself (end-to-end smoke test, local remote): a
 resync dry-run where a new directory produces `make directory` skip lines.
+
+`bisync-listing/v1.path2.lst` is a bisync Path2 listing (`--resync`, local→local) with names
+containing `"`, `\`, a tab (stored as `␉` by rclone's encoding) and non-ASCII characters. The app
+reads only its quoted path column (design D10); re-record it with the other fixtures whenever
+`rclone.version` changes, and check that the format line (`# bisync listing v1`) is unchanged.

@@ -83,6 +83,10 @@ describe("format", () => {
     expect(vaultBadge(coord([]), vs("a", { last: run("SuccessWithConflicts"), unresolved_conflicts: unresolved })).label).toMatch(/conflicts$/);
     // Still a warning after a later successful run, while the copies exist.
     expect(vaultBadge(coord([]), vs("a", { last: run("Success"), unresolved_conflicts: unresolved })).tone).toBe("warn");
+    // "May have been renamed" hints are informational.
+    const hint = { path: "a：b.md", kind: "encoded_name", hint: "h", original: "a:b.md" };
+    expect(vaultBadge(coord([]), vs("a", { last: { ...run("Success"), hazards: [hint] } })).tone).toBe("ok");
+    expect(vaultBadge(coord([]), vs("a", { last: { ...run("Success"), hazards: [{ ...hint, kind: "long_path" }] } })).tone).toBe("warn");
     // Resolved: a plain success.
     expect(vaultBadge(coord([]), vs("a", { last: run("SuccessWithConflicts") })).tone).toBe("ok");
     expect(vaultBadge(coord([]), vs("a", { last: run("TransientError") }))).toEqual({ tone: "warn", label: "Will retry" });

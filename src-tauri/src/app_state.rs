@@ -87,7 +87,7 @@ impl AppCore {
     }
 
     pub fn filters_text(vault: &Vault) -> Result<String, String> {
-        filters::render(&vault.extra_excludes)
+        filters::render(vault.defaults_version, &vault.extra_excludes)
     }
 
     /// A vault's current baseline fingerprint, `None` when the vault or its account is missing.
@@ -312,7 +312,7 @@ impl ContextProvider for AppCore {
         let cfg = self.config.read().unwrap();
         let v = cfg.vault(vault_id).ok_or(Rejection::NotConfigured)?;
         let target = cfg.vault_target(v).ok_or(Rejection::NotConfigured)?;
-        let mut excludes: Vec<String> = filters::DEFAULT_EXCLUDES
+        let mut excludes: Vec<String> = filters::defaults(v.defaults_version)
             .iter()
             .map(|s| s.to_string())
             .collect();
