@@ -352,7 +352,7 @@ impl<E: Engine, P: ContextProvider> EngineExecutor<E, P> {
             if !acc
                 .conflicts
                 .iter()
-                .any(|cf| cf.copies.iter().any(|x| f.ends_with(x.as_str())))
+                .any(|cf| cf.copies.iter().any(|x| x == f))
             {
                 acc.conflicts.push(super::accumulator::Conflict {
                     path: f.clone(),

@@ -77,9 +77,15 @@ fn bisync_item(msg: &str) -> Option<(&str, &str)> {
     Some((action, tail.trim()))
 }
 
-fn strip_side_prefix(p: &str) -> String {
-    // "p1/n3.conflict1.md" → "n3.conflict1.md": bisync prefixes the path root for copies.
-    p.split_once('/').map(|(_, r)| r).unwrap_or(p).to_string()
+/// Vault-relative path of a conflict copy of `original`. bisync logs copies with the side's root
+/// in front ("/Users/me/Vault/sub/n.conflict1.md", "remote:Obsidian/Vault/sub/n.conflict2.md"),
+/// and a copy is always renamed in place, next to `original`: its folder plus the copy's name.
+fn copy_path(original: &str, logged: &str) -> String {
+    let name = logged.rsplit(['/', '\\']).next().unwrap_or(logged);
+    match original.rsplit_once('/') {
+        Some((dir, _)) => format!("{dir}/{name}"),
+        None => name.to_string(),
+    }
 }
 
 impl Accumulator {
@@ -148,8 +154,8 @@ impl Accumulator {
             } else if action.starts_with("Renaming Path1 copy")
                 || action.starts_with("Renaming Path2 copy")
             {
-                let copy = strip_side_prefix(target);
                 if let Some(c) = self.conflicts.last_mut() {
+                    let copy = copy_path(&c.path, target);
                     if !c.copies.contains(&copy) {
                         c.copies.push(copy);
                     }
@@ -251,6 +257,28 @@ mod tests {
         assert_eq!(a.stats.transfers, 4);
         // "md5 differ" is logged at error level during the conflict check.
         assert_eq!(a.errors, vec!["n3.md: md5 differ"]);
+    }
+
+    #[test]
+    fn conflict_copies_are_vault_relative() {
+        // Real run (local vault ↔ Dropbox): copies are logged with the absolute local root and
+        // the remote root in front.
+        let a = run("conflict-remote.log");
+        assert_eq!(
+            a.real_conflicts(),
+            vec![Conflict {
+                path: "Note.md".into(),
+                copies: vec!["Note.conflict1.md".into(), "Note.conflict2.md".into()],
+            }]
+        );
+        // In a subfolder the copies keep the folder, whatever the logged root looks like.
+        for logged in [
+            "/Users/me/Vault/sub/dir/n.conflict1.md",
+            "remote:Obsidian/Vault/sub/dir/n.conflict1.md",
+            "C:\\Users\\me\\Vault\\sub\\dir\\n.conflict1.md",
+        ] {
+            assert_eq!(copy_path("sub/dir/n.md", logged), "sub/dir/n.conflict1.md");
+        }
     }
 
     #[test]
