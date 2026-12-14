@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  allChangedRecovery, isAllFilesChanged,
   attentionText, bytes, crumbs, deleteButton, dropGroupAt, dropSummary, duration, entryDate, needsRecovery, openedVault, outcomeTone, parseExcludes, parseInterval,
   parseRoute, progressFraction, providerLine, shortDate, summaryLine, vaultBadge,
 } from "./format";
@@ -19,6 +20,20 @@ const vault = (id: string, account = "acc", remote = `Obsidian/${id}`): Vault =>
 const run = (o: RunSummary["outcome"]): RunSummary => ({
   id: "i", kind: "periodic", started_at: "2026-11-29T14:32:00Z", duration_ms: 1, outcome: o, cause: null,
   warnings: [], blocked: null, uploads: 0, downloads: 0, bytes: 0, conflicts: [], hazards: [], preview: null, log_file: "l",
+});
+
+describe("all-files-changed safety stop", () => {
+  it("is recognised by its rule and offers restore and a confirmed sync anyway", () => {
+    const stop = { ...run("SafetyStop"), cause: { rule_id: "all_files_changed", outcome: "SafetyStop" as const, cause: "c", fixes: [], excerpt: "" } };
+    expect(isAllFilesChanged(stop)).toBe(true);
+    expect(isAllFilesChanged({ ...run("SafetyStop"), blocked: { side: "local", count: 3, total: 4 } })).toBe(false);
+    expect(isAllFilesChanged(run("Success"))).toBe(false);
+    const m = allChangedRecovery("Dropbox");
+    expect(m.title).toBe("Sync paused: every file changed");
+    expect(m.restore.title).toBe("Restore from Dropbox");
+    expect(m.force.button).toBe("Sync anyway…");
+    expect(m.force.confirm).toMatch(/^Sync anyway\?/);
+  });
 });
 
 describe("format", () => {

@@ -218,7 +218,7 @@ impl AppCore {
         if out.exit_code() == Some(0) {
             Ok(())
         } else {
-            let c = crate::rclone::errors::match_lines(out.acc.errors.iter().map(String::as_str))
+            let c = crate::rclone::errors::match_lines(out.acc.error_messages())
                 .unwrap_or_else(|| crate::rclone::errors::unrecognised(&out.acc.errors.join("\n")));
             Err(c.cause)
         }

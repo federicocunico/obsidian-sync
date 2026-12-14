@@ -50,6 +50,17 @@ pub fn for_run(
             n("Sync conflicts", body, "#/status")
         }
         Outcome::NeedsResync => n("Sync paused — action required", cause, "#/recovery"),
+        Outcome::SafetyStop
+            if s.cause
+                .as_ref()
+                .is_some_and(|c| c.rule_id == "all_files_changed") =>
+        {
+            n(
+                "Safety stop: every file changed",
+                "Nothing was synced. Review before continuing.".into(),
+                "#/recovery",
+            )
+        }
         Outcome::SafetyStop => n(
             "Safety stop: too many deletions",
             "No files were deleted. Review before continuing.".into(),
@@ -111,6 +122,21 @@ mod tests {
         for _ in 0..10 {
             assert_eq!(for_run(&p(), &s(Outcome::Success), 0, "Lavoro", "a"), None);
         }
+    }
+
+    #[test]
+    fn all_files_changed_has_its_own_text() {
+        let mut r = s(Outcome::SafetyStop);
+        r.cause = Some(crate::rclone::errors::MatchedCause {
+            rule_id: "all_files_changed".into(),
+            outcome: Outcome::SafetyStop,
+            cause: "c".into(),
+            fixes: vec![],
+            excerpt: String::new(),
+        });
+        let n = for_run(&p(), &r, 0, "Lavoro", "a").unwrap();
+        assert_eq!(n.title, "Lavoro: Safety stop: every file changed");
+        assert_eq!(n.route, "#/recovery");
     }
 
     #[test]

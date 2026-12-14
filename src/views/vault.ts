@@ -2,7 +2,7 @@
 // tray-ui spec: settings window, recovery). Only that vault is paused or resynced.
 import { api, errText } from "../api";
 import { banner, button, clear, h } from "../dom";
-import { localDateTime, needsRecovery, outcomeLabel, parseExcludes, parseInterval, progressFraction, progressText, providerLine } from "../format";
+import { allChangedRecovery, isAllFilesChanged, localDateTime, needsRecovery, outcomeLabel, parseExcludes, parseInterval, progressFraction, progressText, providerLine } from "../format";
 import type { View } from "../main";
 import { accountById, ctx, go, vaultById } from "../state";
 import { S } from "../strings";
@@ -80,6 +80,22 @@ export function vaultView(root: HTMLElement, params: URLSearchParams): View {
     }
     if ((!last || !needsRecovery(last.outcome)) && !paused) return null;
     const head = (title: string, text: string | Node) => [h("h2", {}, title), h("p", {}, text, " ", h("strong", {}, "Your other vaults keep syncing."))];
+    if (isAllFilesChanged(last)) {
+      const m = allChangedRecovery(provider);
+      return h("section", { class: "recovery" },
+        ...head(m.title, m.text),
+        option(m.restore.title, m.restore.text, resyncFlow(v, "Preview restore")),
+        option(m.force.title, m.force.text,
+          button(m.force.button, () => {
+            if (confirm(m.force.confirm)) {
+              void act(async () => {
+                const s = await api.confirmDeletions(v.id);
+                note = outcomeLabel[s.outcome];
+              });
+            }
+          }, "danger", busy)),
+        viewLog);
+    }
     if (last?.outcome === "SafetyStop" || paused === "safety_stop") {
       const b = last?.blocked;
       return h("section", { class: "recovery" },

@@ -127,8 +127,8 @@ fn excerpt(acc: &Accumulator) -> String {
 }
 
 pub fn classify(term: Termination, acc: &Accumulator, scan: &PostScan) -> Classification {
-    let lines = acc.diagnostic_lines();
-    let warnings = errors::match_warnings(lines.iter().copied());
+    let lines = acc.rule_lines();
+    let warnings = errors::match_warnings(acc.warning_rule_lines());
     let mk = |outcome, cause| Classification {
         outcome,
         cause,
@@ -269,6 +269,59 @@ mod tests {
             classify(Termination::Exited(0), &acc("clean.log"), &scan).outcome,
             Outcome::SuccessWithConflicts
         );
+    }
+
+    /// One JSON log line as rclone writes it.
+    fn line(level: &str, object: Option<&str>, msg: &str) -> String {
+        let mut v = serde_json::json!({"time": "t", "level": level, "msg": msg, "source": "s"});
+        if let Some(o) = object {
+            v["object"] = o.into();
+        }
+        v.to_string()
+    }
+
+    #[test]
+    fn failure_rules_ignore_file_names() {
+        // A conflict check logs "md5 differ" at error level on a note whose name looks like an
+        // auth or config error; the run then fails on the network.
+        let mut a = Accumulator::default();
+        for l in [
+            line("error", Some("Error 401 notes.md"), "md5 differ"),
+            line("error", Some("Directory not found.md"), "md5 differ"),
+            line(
+                "error",
+                None,
+                "Failed to bisync: dial tcp: lookup api.dropboxapi.com: no such host",
+            ),
+        ] {
+            a.push(&parse(&l));
+        }
+        let r = classify(Termination::Exited(1), &a, &PostScan::default());
+        assert_eq!(r.outcome, Outcome::TransientError, "{:?}", r.cause);
+    }
+
+    #[test]
+    fn notices_feed_warning_rules_only() {
+        let r = c("synthetic-duplicate.log", Termination::Exited(0));
+        assert_eq!(r.outcome, Outcome::Success);
+        let dup = r.warnings.iter().find(|w| w.rule_id == "drive_duplicates");
+        assert!(
+            dup.is_some_and(|w| w.excerpt.contains("Daily/2026-11-29.md")),
+            "{:?}",
+            r.warnings
+        );
+        for f in ["clean.log", "conflict.log", "conflict-remote.log"] {
+            assert_eq!(c(f, Termination::Exited(0)).warnings, vec![], "{f}");
+        }
+    }
+
+    #[test]
+    fn all_files_changed_is_a_safety_stop() {
+        // Captured: every file of a two-note vault edited on Path1 (exit 1).
+        let r = c("allchanged.log", Termination::Exited(1));
+        assert_eq!(r.outcome, Outcome::SafetyStop);
+        assert_eq!(r.cause.unwrap().rule_id, "all_files_changed");
+        assert_eq!(r.blocked, None);
     }
 
     #[test]

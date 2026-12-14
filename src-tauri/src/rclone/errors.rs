@@ -68,6 +68,17 @@ pub static RULES: LazyLock<Vec<ErrorRule>> = LazyLock::new(|| {
             ],
         ),
         rule(
+            "all_files_changed",
+            r"(?i)Safety abort: all files were changed|Failed to bisync: all files were changed",
+            SafetyStop,
+            "Safety stop: every file changed on one side",
+            &[
+                "A plugin or tool may have rewritten every note, or file times may have shifted",
+                "Restore from remote (resync) if the changes are unwanted",
+                "Choose \"Sync anyway\" from the recovery screen if the changes are intended",
+            ],
+        ),
+        rule(
             "needs_resync",
             r"(?i)must run --resync|cannot find prior Path1 or Path2 listings|--resync is required|resync required",
             NeedsResync,

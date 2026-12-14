@@ -446,7 +446,7 @@ async fn purge_remote<E: Engine>(
     if out.term() == Termination::Exited(0) {
         return Ok(());
     }
-    let cause = crate::rclone::errors::match_lines(out.acc.errors.iter().map(String::as_str))
+    let cause = crate::rclone::errors::match_lines(out.acc.error_messages())
         .unwrap_or_else(|| crate::rclone::errors::unrecognised(&out.acc.errors.join("\n")));
     if cause.rule_id == "config_not_found" {
         return Ok(());
@@ -471,10 +471,8 @@ async fn list_remote<E: Engine>(
         .await;
     if out.term() != Termination::Exited(0) {
         let excerpt = out.acc.errors.join("\n");
-        return Err(
-            crate::rclone::errors::match_lines(out.acc.errors.iter().map(String::as_str))
-                .unwrap_or_else(|| crate::rclone::errors::unrecognised(&excerpt)),
-        );
+        return Err(crate::rclone::errors::match_lines(out.acc.error_messages())
+            .unwrap_or_else(|| crate::rclone::errors::unrecognised(&excerpt)));
     }
     parse_listing(&out.stdout, &lctx.base)
         .ok_or_else(|| crate::rclone::errors::unrecognised("unreadable listing"))

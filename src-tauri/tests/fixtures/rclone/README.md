@@ -9,8 +9,10 @@ Local scratch paths were rewritten to `/tmp/fx`. No real credential appears in a
 | `resync.log` | `bisync --resync --resync-mode newer` | 0 |
 | `clean.log` | non-overlapping edits on both sides | 0 |
 | `conflict.log` | same file edited on both sides | 0 |
+| `conflict-dash.log` | three conflicts whose file and folder names contain " - ", local→local | 0 |
 | `conflict-remote.log` | same file edited on both sides, local vault ↔ Dropbox, captured by the app; paths rewritten to `/tmp/fx/Vault` and `remote:Obsidian/Vault` | 0 |
 | `dry.log` | `bisync --dry-run`, one new file per side | 0 |
+| `allchanged.log` | every file of the vault edited on Path1 (`Safety abort: all files were changed`) | 1 |
 | `safety.log` | Path1 emptied (`empty current Path1 listing`) | 7 |
 | `toomany.log` | 15 of 22 files deleted on Path1 (`--max-delete 50`) | 1 |
 | `needsresync.log` | workdir listings deleted | 7 |

@@ -45,6 +45,14 @@ pub struct Accumulator {
     pub errors: Vec<String>,
     pub warnings: Vec<String>,
     pub errors_dropped: u64,
+    /// `errors` / `warnings` without the object (file name) in front: rules match these, so a
+    /// note named like an error message cannot change the outcome.
+    pub error_msgs: Vec<String>,
+    pub warning_msgs: Vec<String>,
+    /// Notice-level lines (`"{object}: {msg}"`) other than bisync's per-file item lines (e.g.
+    /// Drive's "Duplicate object found"). Only warning rules see them: a notice never turns a run
+    /// into a failure.
+    pub notices: Vec<String>,
     pub conflicts: Vec<Conflict>,
     pub phase: Phase,
     pub uploads: DirectionCounts,
@@ -66,7 +74,9 @@ fn push_bounded(v: &mut Vec<String>, s: String, dropped: &mut u64) {
 /// `"- Path1    Renaming Path1 copy   - p1/n3.conflict1.md"` → `("Renaming Path1 copy", "p1/n3.conflict1.md")`.
 fn bisync_item(msg: &str) -> Option<(&str, &str)> {
     let rest = msg.strip_prefix("- ")?;
-    let (head, tail) = rest.rsplit_once(" - ")?;
+    // bisync prints `- %-9s%-35s - <path>`: neither the side nor the action contains " - ", so
+    // the path is everything after the first separator, even when it contains " - " itself.
+    let (head, tail) = rest.split_once(" - ")?;
     let head = head.trim();
     let action = head
         .strip_prefix("Path1")
@@ -113,12 +123,18 @@ impl Accumulator {
             Some(o) => format!("{o}: {msg}"),
             None => msg.to_string(),
         };
+        let mut d = 0;
         match level {
             Level::Error | Level::Critical | Level::Fatal => {
-                push_bounded(&mut self.errors, line.clone(), &mut self.errors_dropped)
+                push_bounded(&mut self.errors, line.clone(), &mut self.errors_dropped);
+                push_bounded(&mut self.error_msgs, msg.to_string(), &mut d);
             }
             Level::Warning => {
-                push_bounded(&mut self.warnings, line.clone(), &mut self.errors_dropped)
+                push_bounded(&mut self.warnings, line.clone(), &mut self.errors_dropped);
+                push_bounded(&mut self.warning_msgs, msg.to_string(), &mut d);
+            }
+            Level::Notice if !msg.starts_with("- ") => {
+                push_bounded(&mut self.notices, line.clone(), &mut d);
             }
             _ => {}
         }
@@ -213,7 +229,36 @@ impl Accumulator {
             .collect()
     }
 
-    /// All lines rules should look at: errors, warnings, raw output and the stats' last error.
+    /// Lines the failure rules match: error and warning messages without their file names, raw
+    /// output and the stats' last error.
+    pub fn rule_lines(&self) -> Vec<&str> {
+        let mut v: Vec<&str> = self
+            .error_msgs
+            .iter()
+            .chain(self.warning_msgs.iter())
+            .chain(self.raw.iter())
+            .map(String::as_str)
+            .collect();
+        if let Some(e) = &self.stats.last_error {
+            v.push(e);
+        }
+        v
+    }
+
+    /// Lines the warning rules match: [`Self::diagnostic_lines`] plus notices. They keep the
+    /// file names, so a warning can say which file it is about; warnings never change the outcome.
+    pub fn warning_rule_lines(&self) -> Vec<&str> {
+        let mut v = self.diagnostic_lines();
+        v.extend(self.notices.iter().map(String::as_str));
+        v
+    }
+
+    /// Error message lines (no file names) for failure rules.
+    pub fn error_messages(&self) -> impl Iterator<Item = &str> + Clone {
+        self.error_msgs.iter().map(String::as_str)
+    }
+
+    /// Lines shown to people (excerpts): errors, warnings, raw output and the stats' last error.
     pub fn diagnostic_lines(&self) -> Vec<&str> {
         let mut v: Vec<&str> = self
             .errors
@@ -257,6 +302,36 @@ mod tests {
         assert_eq!(a.stats.transfers, 4);
         // "md5 differ" is logged at error level during the conflict check.
         assert_eq!(a.errors, vec!["n3.md: md5 differ"]);
+    }
+
+    #[test]
+    fn conflict_names_containing_dash_separator() {
+        // Captured local↔local run: names and folders containing " - ".
+        let a = run("conflict-dash.log");
+        let c = |p: &str, c1: &str, c2: &str| Conflict {
+            path: p.into(),
+            copies: vec![c1.into(), c2.into()],
+        };
+        assert_eq!(
+            a.real_conflicts(),
+            vec![
+                c(
+                    "Work - Projects/Meeting - 2026-12-14.md",
+                    "Work - Projects/Meeting - 2026-12-14.conflict1.md",
+                    "Work - Projects/Meeting - 2026-12-14.conflict2.md"
+                ),
+                c(
+                    "X - Notes.md",
+                    "X - Notes.conflict1.md",
+                    "X - Notes.conflict2.md"
+                ),
+                c(
+                    "Y - Notes.md",
+                    "Y - Notes.conflict1.md",
+                    "Y - Notes.conflict2.md"
+                ),
+            ]
+        );
     }
 
     #[test]

@@ -16,14 +16,16 @@ static JSON_SECRET: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 static KV_SECRET: LazyLock<Regex> = LazyLock::new(|| {
-    // INI / flag / query forms: token = {...}, client_secret=..., --drive-client-secret x
+    // INI / flag / query forms: token = {...}, client_secret=..., --drive-client-secret x.
+    // The value stops at `"` and `\` (and the JSON object at its first `}`), so a JSON log line
+    // that merely contains such a form (e.g. a note named `token=abc.md`) stays valid JSON.
     Regex::new(
-        r#"(?i)(\b(?:token|client_secret|access_token|refresh_token|password|pass)\s*=\s*)(\{.*\}|\S+)"#,
+        r#"(?i)(\b(?:token|client_secret|access_token|refresh_token|password|pass)\s*=\s*)(\{[^}]*\}|[^\s"\\]+)"#,
     )
     .unwrap()
 });
 static FLAG_SECRET: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)(--[a-z-]*(?:client-secret|token|password)\s+)(\S+)"#).unwrap()
+    Regex::new(r#"(?i)(--[a-z-]*(?:client-secret|token|password)\s+)([^\s"\\]+)"#).unwrap()
 });
 static PEM: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -109,6 +111,24 @@ mod tests {
         );
         let pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END RSA PRIVATE KEY-----";
         assert_clean(&line(pem));
+    }
+
+    #[test]
+    fn json_log_lines_stay_parseable() {
+        // A note named like a key=value secret, inside a JSON log line.
+        let l = r#"{"time":"t","level":"info","msg":"Copied (new)","object":"token=abc.md","source":"x"}"#;
+        let r = line(l);
+        let v: serde_json::Value = serde_json::from_str(&r).expect("still JSON");
+        assert_eq!(v["msg"], "Copied (new)");
+        // Real secrets inside a JSON message are still hidden, and the line still parses.
+        for l in [
+            r#"{"level":"info","msg":"using pass=supersecretvalue for x","source":"y"}"#,
+            r#"{"level":"info","msg":"args --dropbox-token supersecretvalue","source":"y"}"#,
+        ] {
+            let r = line(l);
+            assert!(!r.contains("supersecretvalue"), "{r}");
+            serde_json::from_str::<serde_json::Value>(&r).expect("still JSON");
+        }
     }
 
     #[test]

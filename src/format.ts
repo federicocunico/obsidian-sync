@@ -1,5 +1,5 @@
 // Pure presentation helpers (unit-tested with Vitest).
-import type { Boot, CoordStatus, DeleteScope, DropOutcome, Outcome, PauseReason, Profile, Progress, RemoteEntry, StepStatus, Vault, VaultStatus } from "./types";
+import type { Boot, CoordStatus, DeleteScope, DropOutcome, Outcome, PauseReason, Profile, Progress, RemoteEntry, RunSummary, StepStatus, Vault, VaultStatus } from "./types";
 import { S } from "./strings";
 
 export function bytes(n: number | null | undefined): string {
@@ -148,6 +148,26 @@ export function vaultBadge(c: CoordStatus | null, v: VaultStatus | undefined): B
 }
 
 /** One line explaining a vault that needs attention. */
+/** The safety stop bisync raises when every file on one side changed (sync-engine spec). */
+export function isAllFilesChanged(last: RunSummary | null | undefined): boolean {
+  return last?.outcome === "SafetyStop" && last.cause?.rule_id === "all_files_changed";
+}
+
+/** Recovery screen content for the all-files-changed safety stop; `provider` names the cloud. */
+export function allChangedRecovery(provider: string) {
+  return {
+    title: "Sync paused: every file changed",
+    text: `Every file changed on one side since the last sync (on this computer or on ${provider}), so the sync stopped before copying anything. Nothing was synced.`,
+    restore: { title: `Restore from ${provider}`, text: `Replace the changes with the files on ${provider}. Recommended if a plugin or tool changed your notes by mistake.` },
+    force: {
+      title: "The changes are intended",
+      text: "Sync anyway: copy the changed files to the other side. Edits made on both sides are still kept as conflict copies. You will be asked to confirm.",
+      button: "Sync anyway…",
+      confirm: "Sync anyway? Every changed file will replace its version on the other side.",
+    },
+  };
+}
+
 export function attentionText(v: VaultStatus): string | null {
   const last = v.last;
   if (last?.outcome === "SafetyStop" && last.blocked) {
