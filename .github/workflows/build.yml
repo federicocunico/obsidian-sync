@@ -1,0 +1,62 @@
+name: Build
+
+# Reusable: builds the installers for one target and uploads them to the tag's draft release.
+on:
+  workflow_call:
+    inputs:
+      os:
+        required: true
+        type: string
+      target:
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: build (${{ inputs.os }}, ${{ inputs.target }})
+    runs-on: ${{ inputs.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ inputs.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: ${{ inputs.target }}
+
+      - run: npm ci
+
+      - name: Version from the tag
+        run: node scripts/stamp-version.mjs "$GITHUB_REF_NAME"
+
+      - name: Fetch pinned rclone for ${{ inputs.target }}
+        run: node scripts/fetch-rclone.mjs --target ${{ inputs.target }}
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Public app IDs (no secrets): repository variables, see README "App registrations".
+          DROPBOX_APP_KEY: ${{ vars.DROPBOX_APP_KEY }}
+          ONEDRIVE_CLIENT_ID: ${{ vars.ONEDRIVE_CLIENT_ID }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: Obsidian Manager ${{ github.ref_name }}
+          releaseBody: See the README for installation steps (unsigned builds).
+          releaseDraft: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          includeUpdaterJson: false
+          args: --target ${{ inputs.target }}

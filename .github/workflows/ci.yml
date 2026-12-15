@@ -13,9 +13,25 @@ permissions:
   contents: read
 
 jobs:
-  # macOS (Apple Silicon) runs in ci-macos.yml: GitHub's arm64 runners are often unavailable,
-  # and a job that never gets a runner would mark this workflow as failed.
   windows:
     uses: ./.github/workflows/test.yml
     with:
       os: windows-latest
+
+  # macOS (Apple Silicon) is best effort: GitHub's arm64 runners are often unavailable. The tests
+  # run in ci-macos.yml, started by github-actions[bot] so that a run cancelled for lack of a
+  # runner emails nobody. This job waits for it and fails only if the macOS tests ran and failed.
+  # Pull requests from forks can't start workflows: macOS is skipped there.
+  macos:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 190
+    permissions:
+      contents: read
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run the macOS tests (skipped when no runner is available)
+        run: .github/scripts/run-macos.sh ci-macos.yml "${{ github.head_ref || github.ref_name }}" "ref=${{ github.sha }}"

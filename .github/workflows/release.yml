@@ -17,87 +17,56 @@ jobs:
         # the manifests, so they need no edit before tagging.
         run: node -e "import('./scripts/stamp-version.mjs').then(m => console.log('version', m.parseTag(process.argv[1])))" "$GITHUB_REF_NAME"
 
-  build:
+  windows:
     needs: verify
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # Apple Silicon only. GitHub's arm64 runners are often unavailable: the job is then
-          # cancelled without running, and the release is published without the macOS build.
-          - os: macos-latest
-            target: aarch64-apple-darwin
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-    runs-on: ${{ matrix.os }}
-    defaults:
-      run:
-        shell: bash
+    uses: ./.github/workflows/build.yml
+    with:
+      os: windows-latest
+      target: x86_64-pc-windows-msvc
+
+  # Apple Silicon only, best effort: GitHub's arm64 runners are often unavailable. The build runs
+  # in release-macos.yml, started by github-actions[bot] so that a run cancelled for lack of a
+  # runner emails nobody. This job waits for it: result "ran" or "skipped" (no runner), and fails
+  # only if the macOS build ran and failed.
+  macos:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 190
+    permissions:
+      contents: read
+      actions: write
+    outputs:
+      result: ${{ steps.run.outputs.result }}
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7
-
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-          cache: npm
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
-          key: ${{ matrix.target }}
-
-      - run: npm ci
-
-      - name: Version from the tag
-        run: node scripts/stamp-version.mjs "$GITHUB_REF_NAME"
-
-      - name: Fetch pinned rclone for ${{ matrix.target }}
-        run: node scripts/fetch-rclone.mjs --target ${{ matrix.target }}
-
-      - uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Public app IDs (no secrets): repository variables, see README "App registrations".
-          DROPBOX_APP_KEY: ${{ vars.DROPBOX_APP_KEY }}
-          ONEDRIVE_CLIENT_ID: ${{ vars.ONEDRIVE_CLIENT_ID }}
-        with:
-          tagName: ${{ github.ref_name }}
-          releaseName: Obsidian Manager ${{ github.ref_name }}
-          releaseBody: See the README for installation steps (unsigned builds).
-          releaseDraft: true
-          prerelease: ${{ contains(github.ref_name, '-') }}
-          includeUpdaterJson: false
-          args: --target ${{ matrix.target }}
+      - name: Build for macOS (skipped when no runner is available)
+        id: run
+        run: .github/scripts/run-macos.sh release-macos.yml "$GITHUB_REF_NAME"
 
   publish:
-    needs: [verify, build]
-    # Also when the macOS job never got a runner (the build job is then not successful).
+    needs: [verify, windows, macos]
     if: always() && needs.verify.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      actions: read # list this run's jobs
     steps:
       - name: Gate the draft release (Windows required, macOS only if it got a runner)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          WINDOWS: ${{ needs.windows.result }}
+          MACOS: ${{ needs.macos.result }}
+          MACOS_RESULT: ${{ needs.macos.outputs.result }}
         run: |
-          jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs")
-          job() { echo "$jobs" | jq -r --arg n "$1" '[.jobs[] | select(.name | contains($n))][0] | "\(.conclusion) \(.steps | length)"'; }
-          read -r win _ <<< "$(job windows-latest)"
-          read -r mac mac_steps <<< "$(job macos-latest)"
-          echo "Windows: $win, macOS: $mac (steps: $mac_steps)"
-          if [ "$win" != "success" ]; then
+          echo "Windows: $WINDOWS, macOS: $MACOS ($MACOS_RESULT)"
+          if [ "$WINDOWS" != "success" ]; then
             echo "::error::The Windows build failed: release not published."; exit 1
           fi
-          if [ "$mac" != "success" ]; then
-            if [ "${mac_steps:-0}" -gt 0 ]; then
-              echo "::error::The macOS build ran and failed: release not published."; exit 1
-            fi
+          if [ "$MACOS" != "success" ]; then
+            echo "::error::The macOS build ran and failed (or its run could not be checked): release not published."; exit 1
+          fi
+          if [ "$MACOS_RESULT" = "skipped" ]; then
             echo "::warning::No macOS arm64 runner available: published without the macOS build."
             notes=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json body --jq .body)
             gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \

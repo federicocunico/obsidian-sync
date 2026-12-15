@@ -1,0 +1,38 @@
+name: Release macOS
+run-name: Release macOS ${{ github.ref_name }} [${{ inputs.key }}]
+
+# Best effort: GitHub's arm64 macOS runners are often unavailable. Started on the tag by
+# release.yml (as github-actions[bot], so a cancelled run emails nobody), which waits for the
+# result before publishing. When no runner picks the build up within 10 minutes, the watchdog
+# cancels this run and the release is published without the macOS build. Apple Silicon only.
+on:
+  workflow_dispatch:
+    inputs:
+      key:
+        description: Id of the release run that started this one
+        required: false
+        default: manual
+
+permissions:
+  contents: write
+
+jobs:
+  macos:
+    if: startsWith(github.ref, 'refs/tags/v')
+    uses: ./.github/workflows/build.yml
+    with:
+      os: macos-latest
+      target: aarch64-apple-darwin
+
+  watchdog:
+    name: skip when no macOS runner
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Cancel the run if the macOS build is still queued after 10 minutes
+        run: .github/scripts/macos-watchdog.sh

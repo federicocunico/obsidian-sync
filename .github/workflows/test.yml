@@ -7,6 +7,11 @@ on:
       os:
         required: true
         type: string
+      ref:
+        description: Commit to test (empty = the commit of the calling run)
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -20,6 +25,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
 
       - uses: actions/setup-node@v7
         with:

@@ -1,12 +1,20 @@
 name: CI macOS
+run-name: CI macOS ${{ inputs.ref }} [${{ inputs.key }}]
 
-# Best effort: GitHub's arm64 macOS runners are often unavailable. When no runner picks the job
-# up within 10 minutes, the watchdog cancels this run (shown as cancelled, not failed). Tests
-# that run and fail still fail the run.
+# Best effort: GitHub's arm64 macOS runners are often unavailable. Started by ci.yml (as
+# github-actions[bot], so a cancelled run emails nobody), which waits for the result. When no
+# runner picks the job up within 10 minutes, the watchdog cancels this run; ci.yml then passes
+# with a warning. Tests that run and fail fail ci.yml.
 on:
-  pull_request:
-  push:
-    branches: [main]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Commit to test
+        required: true
+      key:
+        description: Id of the CI run that started this one
+        required: false
+        default: manual
 
 concurrency:
   group: ci-macos-${{ github.ref }}
@@ -20,6 +28,7 @@ jobs:
     uses: ./.github/workflows/test.yml
     with:
       os: macos-latest
+      ref: ${{ inputs.ref }}
 
   watchdog:
     name: skip when no macOS runner
@@ -29,16 +38,6 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
+      - uses: actions/checkout@v7
       - name: Cancel the run if the macOS job is still queued after 10 minutes
-        run: |
-          for _ in $(seq 20); do
-            sleep 30
-            status=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" \
-              --jq '[.jobs[] | select(.name | contains("macos-latest"))][0].status')
-            echo "macOS job: $status"
-            if [ "$status" != "queued" ] && [ "$status" != "waiting" ]; then
-              exit 0
-            fi
-          done
-          echo "::warning::No macOS arm64 runner available: macOS tests skipped on this commit."
-          gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY"
+        run: .github/scripts/macos-watchdog.sh

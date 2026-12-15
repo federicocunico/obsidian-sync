@@ -392,13 +392,17 @@ make release VERSION=0.3.0    # or: git tag v0.3.0 && git push origin v0.3.0
 - It builds the Windows (`.msi`, `.exe`) and macOS Apple Silicon (`.dmg`) installers into a draft
   release and publishes it when the Windows build succeeded and the macOS build either succeeded
   or never got a runner. GitHub's Apple Silicon runners are often unavailable: the release then
-  goes out without the `.dmg`, with a note (re-run the macOS job and upload its `.dmg`, or cut
-  the next release). A macOS build that ran and failed blocks the release.
+  goes out without the `.dmg`, with a note (cut the next release to ship one). A macOS build
+  that ran and failed blocks the release. The macOS build runs in **Release macOS**, which the
+  release workflow starts and waits for.
 - Before publishing, it adds a `<installer>.sha256` file for every installer; the app downloads
   an update only when its checksum matches. A release where an installer lacks its `.sha256`
   stays a draft.
 - In CI the macOS tests are in the best-effort **CI macOS** workflow (cancelled, not failed,
-  when no runner shows up within 10 minutes); **CI** (Windows) is the required check. A run is
+  when no runner shows up within 10 minutes). **CI** runs the Windows tests and waits for CI
+  macOS: it fails only when the macOS tests ran and failed.
+- **CI macOS** and **Release macOS** are started by `github-actions[bot]`, so a run cancelled for
+  lack of a runner sends no email; a real macOS failure fails **CI** or **Release**, which do. A run is
   green only when the run's conclusion is success. Repository rules: [AGENTS.md](AGENTS.md).
 - No repository secret is needed (only the automatic `GITHUB_TOKEN`): the app contains no OAuth
   secret and no update-signing key. Installed apps notice the new version within a day and

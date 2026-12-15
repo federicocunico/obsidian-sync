@@ -8,12 +8,17 @@
 - macOS jobs run on GitHub's arm64 runners (`macos-latest`) and are **best effort**: those
   runners are often unavailable. When no runner is available the macOS job is skipped, never
   treated as a failure:
-  - CI: macOS tests live in `ci-macos.yml`, whose watchdog cancels the run when the job is still
-    queued after 10 minutes. `ci.yml` (Windows) is the required check.
+  - The macOS jobs live in their own workflows (`ci-macos.yml`, `release-macos.yml`), started
+    by `ci.yml` / `release.yml` with `GITHUB_TOKEN` (`.github/scripts/run-macos.sh`), so their
+    runs belong to `github-actions[bot]` and a run cancelled for lack of a runner emails nobody.
+    Their watchdog (`.github/scripts/macos-watchdog.sh`) cancels them when the macOS job is
+    still queued after 10 minutes; the caller then passes with a warning.
+  - CI: `ci.yml` runs Windows and waits for `ci-macos.yml`. Pull requests from forks skip macOS.
   - Release: the release is published without the macOS build, with a note in the release text.
-  - A macOS job that **ran** and failed is a real failure: it fails CI and blocks the release.
-- Shared test steps are in `.github/workflows/test.yml` (reusable); keep them equal to
-  `make check`.
+  - A macOS job that **ran** and failed is a real failure: it fails `ci.yml` and blocks the
+    release.
+- Shared steps are in reusable workflows: `.github/workflows/test.yml` (keep it equal to
+  `make check`) and `.github/workflows/build.yml` (release build of one target).
 
 ## Local workflow
 
