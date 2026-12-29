@@ -107,6 +107,7 @@ pub fn start_coordinator(app: &AppHandle, core: &Arc<AppCore>) {
                 let _ = app.emit("validation://step", s);
             })
         },
+        skips: Default::default(),
     });
     let (p1, p2) = (core.paths.clone(), core.paths.clone());
     let (c1, c2, c3, c4) = (core.clone(), core.clone(), core.clone(), core.clone());

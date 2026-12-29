@@ -47,7 +47,28 @@ pub fn all_for_run(
         v.extend(conflicts(s, vault));
     }
     v.extend(for_run(job, s, consecutive_transient, vault, account));
+    if real_run && s.outcome.is_success() {
+        v.extend(skipped(s, vault));
+    }
     v
+}
+
+/// Files a sync gave up on: told once, because everything else goes on syncing.
+fn skipped(s: &RunSummary, vault: &str) -> Option<Notification> {
+    let first = s.newly_skipped.first()?;
+    let n = s.newly_skipped.len();
+    let what = match n {
+        1 => format!("\"{first}\" was left out"),
+        _ => format!("\"{first}\" and {} more were left out", n - 1),
+    };
+    Some(Notification {
+        title: format!(
+            "{vault}: {n} {} not synced",
+            if n == 1 { "file" } else { "files" }
+        ),
+        body: format!("{what}. Everything else is synced."),
+        route: "#/vault",
+    })
 }
 
 /// Notification for a finished run of vault `vault` (its name), if any. Titles name the vault
@@ -140,6 +161,7 @@ mod tests {
             hazards: vec![],
             preview: None,
             log_file: "l".into(),
+            newly_skipped: vec![],
             vault: None,
         }
     }
@@ -176,6 +198,23 @@ mod tests {
         };
         r.outcome = Outcome::TransientError;
         assert!(all_for_run(&pv, &r, 0, "Lavoro", "a").is_empty());
+    }
+
+    #[test]
+    fn skipped_files_are_told_once() {
+        let mut r = s(Outcome::Success);
+        r.newly_skipped = vec!["Daily/a.md".into()];
+        let v = all_for_run(&p(), &r, 0, "Lavoro", "a");
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].title, "Lavoro: 1 file not synced");
+        assert!(v[0].body.contains("\"Daily/a.md\""));
+        assert_eq!(v[0].route, "#/vault");
+        r.newly_skipped.push("b.md".into());
+        let v = all_for_run(&p(), &r, 0, "Lavoro", "a");
+        assert!(v[0].body.contains("and 1 more"), "{}", v[0].body);
+        // Later syncs still leave it out, silently.
+        r.newly_skipped.clear();
+        assert!(all_for_run(&p(), &r, 0, "Lavoro", "a").is_empty());
     }
 
     #[test]

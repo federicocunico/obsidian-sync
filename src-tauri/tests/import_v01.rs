@@ -143,6 +143,7 @@ async fn imported_vault_syncs_without_resync() {
         provider: Arc::new(OldLayout(old_ctx)),
         runlog: Arc::new(RunLog::new(old.runs_dir())),
         on_step: Arc::new(|_| {}),
+        skips: Default::default(),
     };
     let s = run(&old_exec, Job::Resync("v".into())).await;
     assert_eq!(s.outcome, Outcome::Success, "{s:?}");
@@ -200,6 +201,7 @@ async fn imported_vault_syncs_without_resync() {
         provider: core,
         runlog: Arc::new(RunLog::new(new.runs_dir())),
         on_step: Arc::new(|_| {}),
+        skips: Default::default(),
     };
     let s = run(&exec, Job::Sync(v.id.clone(), SyncKind::Manual)).await;
     assert_eq!(s.outcome, Outcome::Success, "{s:?}");

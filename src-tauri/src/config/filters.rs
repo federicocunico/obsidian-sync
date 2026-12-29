@@ -14,6 +14,12 @@ pub const DEFAULT_EXCLUDES: &[&str] = &[
 /// return would be trimmed from the filters file and exclude every file named `Icon`.
 pub const DEFAULT_EXCLUDES_V2: &[&str] = &["desktop.ini", "._*", "Icon␍"];
 
+/// Left out of every sync of every vault: the lock files Office keeps next to an open document.
+/// Dropbox refuses their name, and they mean nothing on another computer. Passed as an option
+/// and not written in the filters file, whose hash is in the baseline: existing vaults get it
+/// without a resync.
+pub const ALWAYS_EXCLUDED: &[&str] = &["~$*"];
+
 /// Defaults version given to new vaults.
 pub const DEFAULTS_CURRENT: u32 = 2;
 
@@ -161,6 +167,8 @@ mod tests {
             "notes/a.md",
             "notes/workspace.json",
             "docs/paper.pdf",
+            "docs/~$report.docx",
+            "docs/price ~$ 5.md",
         ];
         for f in files {
             let p = vault.join(f);
@@ -168,7 +176,11 @@ mod tests {
             std::fs::write(p, "x").unwrap();
         }
         let filters = d.path().join("filters.txt");
-        std::fs::write(&filters, render(1, &["*.pdf".into()]).unwrap()).unwrap();
+        std::fs::write(
+            &filters,
+            render(1, &["*.pdf".into(), "~$*".into()]).unwrap(),
+        )
+        .unwrap();
         let cfg = d.path().join("rclone.conf");
         std::fs::write(&cfg, "").unwrap();
         let out = std::process::Command::new(bin)
@@ -195,6 +207,7 @@ mod tests {
             vec![
                 ".obsidian/app.json",
                 "attachments/img/pic.png",
+                "docs/price ~$ 5.md",
                 "notes/.trash/kept.md",
                 "notes/a.md",
                 "notes/workspace.json",

@@ -97,6 +97,7 @@ fn rig() -> Rig {
         provider: Arc::new(Local(ctx.clone())),
         runlog: Arc::new(RunLog::new(root.join("runs"))),
         on_step: Arc::new(|_| {}),
+        skips: Default::default(),
     };
     Rig {
         _tmp: tmp,
@@ -154,6 +155,39 @@ fn files(p: &Path) -> Vec<String> {
     v
 }
 
+/// Keeps a file unreadable for other processes until dropped: no read permission on Unix, an
+/// exclusive open on Windows (what a program that locks a note does).
+struct Locked {
+    #[cfg(windows)]
+    _file: std::fs::File,
+    #[cfg(unix)]
+    path: PathBuf,
+}
+
+impl Locked {
+    #[cfg(windows)]
+    fn new(path: PathBuf) -> Self {
+        use std::os::windows::fs::OpenOptionsExt;
+        let mut o = std::fs::OpenOptions::new();
+        let _file = o.read(true).share_mode(0).open(path).unwrap();
+        Locked { _file }
+    }
+    #[cfg(unix)]
+    fn new(path: PathBuf) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        Locked { path }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Locked {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o644));
+    }
+}
+
 /// bisync compares modtimes; make edits unambiguous.
 async fn tick() {
     tokio::time::sleep(Duration::from_millis(1100)).await;
@@ -204,6 +238,7 @@ async fn file_over_provider_limit_is_reported_not_failing() {
         provider: Arc::new(Local(ctx)),
         runlog: r.exec.runlog.clone(),
         on_step: Arc::new(|_| {}),
+        skips: Default::default(),
     };
     baseline(&r).await;
     tick().await;
@@ -363,17 +398,161 @@ async fn deleted_listings_need_resync_and_resync_prefers_newer() {
     );
 }
 
-fn throttled(r: &Rig) -> Vec<String> {
-    let mut argv = args::bisync(
+fn not_synced(s: &om_lib::sync::classify::RunSummary) -> Vec<&str> {
+    use om_lib::sync::preflight::HazardKind;
+    (s.hazards.iter())
+        .filter(|h| h.kind == HazardKind::NotSynced)
+        .map(|h| h.path.as_str())
+        .collect()
+}
+
+/// One unreadable note: the others keep syncing, in both directions, and it follows by itself
+/// once it can be read. Right after the first resync, when rclone alone has no backup yet.
+#[tokio::test]
+async fn unreadable_file_never_stops_the_vault() {
+    let r = rig();
+    for i in 0..4 {
+        write(&r.p1, &format!("n{i}.md"), "n");
+    }
+    baseline(&r).await;
+    tick().await;
+    write(&r.p1, "Daily/locked [1].md", "text");
+    write(&r.p1, "a.md", "a1");
+    write(&r.p2, "remote.md", "r");
+    std::fs::remove_file(r.p1.join("b.md")).unwrap();
+    let lock = Locked::new(r.p1.join("Daily/locked [1].md"));
+    let sync = || Job::Sync("v".into(), SyncKind::Periodic);
+    let s = run(&r, sync()).await;
+    assert_eq!(s.outcome, Outcome::Success, "{s:?}");
+    assert_eq!(not_synced(&s), ["Daily/locked [1].md"]);
+    assert_eq!(s.newly_skipped, ["Daily/locked [1].md"]);
+    assert_eq!(read(&r.p2, "a.md"), "a1");
+    assert_eq!(read(&r.p1, "remote.md"), "r");
+    assert!(!r.p2.join("b.md").exists(), "deletions are synced too");
+
+    // Still locked: a single run, and the note edited again does not become a conflict.
+    let before = r.exec.runlog.list().unwrap().len();
+    tick().await;
+    write(&r.p1, "a.md", "a2 longer");
+    let s = run(&r, sync()).await;
+    assert_eq!(s.outcome, Outcome::Success, "{s:?}");
+    assert_eq!(not_synced(&s), ["Daily/locked [1].md"]);
+    assert!(s.newly_skipped.is_empty());
+    assert_eq!(read(&r.p2, "a.md"), "a2 longer");
+    assert_eq!(r.exec.runlog.list().unwrap().len(), before + 1);
+
+    drop(lock);
+    let s = run(&r, sync()).await;
+    assert_eq!(s.outcome, Outcome::Success, "{s:?}");
+    assert!(not_synced(&s).is_empty());
+    assert_eq!(read(&r.p2, "Daily/locked [1].md"), "text");
+    assert_eq!(files(&r.p1), files(&r.p2));
+}
+
+/// A note that was already synced and cannot be read after an edit: never deleted on either
+/// side, and both versions are kept when it comes back.
+#[tokio::test]
+async fn skipped_note_is_never_deleted_or_overwritten() {
+    let r = rig();
+    baseline(&r).await;
+    for i in 0..4 {
+        write(&r.p1, &format!("n{i}.md"), "n");
+    }
+    let sync = || Job::Sync("v".into(), SyncKind::Periodic);
+    assert_eq!(run(&r, sync()).await.outcome, Outcome::Success);
+    tick().await;
+    write(&r.p1, "a.md", "edited here");
+    let lock = Locked::new(r.p1.join("a.md"));
+    let s = run(&r, sync()).await;
+    assert_eq!(s.outcome, Outcome::Success, "{s:?}");
+    assert_eq!(not_synced(&s), ["a.md"]);
+    assert_eq!(read(&r.p2, "a.md"), "a0");
+    assert!(r.p1.join("a.md").exists());
+    drop(lock);
+    let s = run(&r, sync()).await;
+    assert!(s.outcome.is_success(), "{s:?}");
+    let all: Vec<String> = (files(&r.p2).iter())
+        .filter(|f| f.starts_with('a'))
+        .map(|f| read(&r.p2, f))
+        .collect();
+    assert!(all.iter().any(|t| t == "edited here"), "{all:?}");
+    assert!(all.iter().any(|t| t == "a0"), "{all:?}");
+    assert_eq!(files(&r.p1), files(&r.p2));
+}
+
+/// Office lock files are left out of vaults whose baseline and filters predate this, without a
+/// resync and without deleting those that were already synced.
+#[tokio::test]
+async fn office_lock_files_are_left_out_of_existing_vaults() {
+    let r = rig();
+    write(&r.p1, "docs/~$old.docx", "lock");
+    write(&r.p1, "docs/old.docx", "doc");
+    // The arguments of earlier versions: no exclusion beside the filters file.
+    let old: Vec<String> = {
+        let mut a = plain_args(&r);
+        let i = a.iter().position(|x| x == "--exclude").unwrap();
+        a.drain(i..i + 2);
+        a
+    };
+    let resync = [old.clone(), vec!["--resync".into()]].concat();
+    for argv in [resync, old] {
+        let out = r.engine.run(RunSpec::new(argv)).await;
+        assert_eq!(out.term(), Termination::Exited(0));
+    }
+    assert!(r.p2.join("docs/~$old.docx").exists());
+    write(&r.p1, "docs/~$new.docx", "lock");
+    write(&r.p1, "docs/new.docx", "doc");
+    let s = run(&r, Job::Sync("v".into(), SyncKind::Periodic)).await;
+    assert_eq!(s.outcome, Outcome::Success, "{s:?}");
+    assert!(r.p2.join("docs/new.docx").exists());
+    assert!(!r.p2.join("docs/~$new.docx").exists());
+    assert!(r.p1.join("docs/~$old.docx").exists() && r.p2.join("docs/~$old.docx").exists());
+}
+
+#[tokio::test]
+async fn file_locked_for_a_moment_is_synced_by_the_recovery_run() {
+    let r = rig();
+    baseline(&r).await;
+    write(&r.p1, "busy.md", "text");
+    let lock = Locked::new(r.p1.join("busy.md"));
+    // Release the file as soon as the first run has given up on its baseline.
+    let work = r.ctx.workdir.clone();
+    let release = std::thread::spawn(move || {
+        let failed = || {
+            std::fs::read_dir(&work)
+                .unwrap()
+                .flatten()
+                .any(|e| e.file_name().to_string_lossy().ends_with(".lst-err"))
+        };
+        let start = std::time::Instant::now();
+        while !failed() && start.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        drop(lock);
+    });
+    let s = run(&r, Job::Sync("v".into(), SyncKind::Periodic)).await;
+    release.join().unwrap();
+    assert_eq!(s.outcome, Outcome::Success, "{s:?}");
+    assert_eq!(read(&r.p2, "busy.md"), "text");
+    assert_eq!(files(&r.p1), files(&r.p2));
+}
+
+fn plain_args(r: &Rig) -> Vec<String> {
+    args::bisync(
         &r.ctx.vault.to_string_lossy(),
         &r.ctx.remote,
         &BisyncPaths {
             workdir: &r.ctx.workdir,
             cache_dir: &r.ctx.cache_dir,
             filters_file: &r.ctx.filters_file,
+            skip: &[],
         },
         BisyncOpts::default(),
-    );
+    )
+}
+
+fn throttled(r: &Rig) -> Vec<String> {
+    let mut argv = plain_args(r);
     // Throttle so the transfer is still running when it is interrupted. On APFS the local
     // backend copies server-side (clonefile), which is instant and ignores --bwlimit.
     argv.extend([

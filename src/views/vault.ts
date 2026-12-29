@@ -2,7 +2,7 @@
 // tray-ui spec: settings window, recovery). Only that vault is paused or resynced.
 import { api, errText } from "../api";
 import { banner, button, clear, h } from "../dom";
-import { allChangedRecovery, isAllFilesChanged, localDateTime, needsRecovery, outcomeLabel, parseExcludes, parseInterval, progressFraction, progressText, providerLine } from "../format";
+import { allChangedRecovery, canRetrySync, isAllFilesChanged, localDateTime, needsRecovery, outcomeLabel, parseExcludes, parseInterval, progressFraction, progressText, providerLine, runLabel } from "../format";
 import type { View } from "../main";
 import { accountById, ctx, go, vaultById } from "../state";
 import { S } from "../strings";
@@ -37,10 +37,10 @@ export function vaultView(root: HTMLElement, params: URLSearchParams): View {
     }
   }
 
-  function resyncFlow(v: Vault, label: string): (Node | null)[] {
+  function resyncFlow(v: Vault, label: string, kind: "primary" | "" = "primary"): (Node | null)[] {
     const p = preview?.summary.outcome === "Success" ? preview.preview : null;
-    if (!preview) return [button(label, () => act(async () => { preview = await api.previewResync(v.id); }), "primary", busy)];
-    if (!p) return [banner("error", outcomeLabel[preview.summary.outcome], preview.summary.cause ? ` — ${preview.summary.cause.cause}` : "")];
+    if (!preview) return [button(label, () => act(async () => { preview = await api.previewResync(v.id); }), kind, busy)];
+    if (!p) return [banner("error", runLabel(preview.summary), preview.summary.cause ? ` — ${preview.summary.cause.cause}` : "")];
     return [
       h("div", { class: "stats" },
         stat(p.downloads.copies, "to download"), stat(p.uploads.copies, "to upload"), stat(p.unchanged, "already in sync")),
@@ -48,7 +48,7 @@ export function vaultView(root: HTMLElement, params: URLSearchParams): View {
       h("div", { class: "row" },
         button("Run resync", () => act(async () => {
           const s = await api.runResync(v.id);
-          note = s.outcome === "Success" ? "Resync completed. Automatic sync resumed." : `${outcomeLabel[s.outcome]}${s.cause ? ` — ${s.cause.cause}` : ""}`;
+          note = s.outcome === "Success" ? "Resync completed. Automatic sync resumed." : `${runLabel(s)}${s.cause ? ` — ${s.cause.cause}` : ""}`;
           preview = null;
         }), "primary", busy),
         button("Cancel", () => { preview = null; render(); }, "", busy)),
@@ -126,11 +126,30 @@ export function vaultView(root: HTMLElement, params: URLSearchParams): View {
         h("div", { class: "row" },
           button("Log in again", () => go(`#/accounts?account=${acc?.id ?? ""}&relogin=1`), "primary"), viewLog));
     }
+    const why = last?.outcome === "NeedsResync" && paused !== "baseline_changed" ? last.cause : null;
+    const details = [
+      why?.excerpt ? h("pre", { class: "excerpt" }, why.excerpt) : null,
+      why?.fixes.length ? h("ul", {}, why.fixes.map((f) => h("li", {}, f))) : null,
+    ];
+    if (canRetrySync(vs)) {
+      return h("section", { class: "recovery" },
+        ...head("Sync paused: the last sync did not finish", `${last?.cause?.cause ?? S.pause.needs_resync}.`),
+        ...details,
+        option("Try again", "Run a normal sync now. If a note changed on both sides, both versions are kept. The app also tries by itself every hour and when it starts.",
+          button("Try again", () => act(async () => {
+            const s = await api.retrySync(v.id);
+            preview = null;
+            note = s.outcome.startsWith("Success") ? "Sync completed. Automatic sync resumed." : `${runLabel(s)}${s.cause ? ` — ${s.cause.cause}` : ""}`;
+          }), "primary", busy)),
+        option("Resync", `Compare this computer and ${provider} from scratch. Files that differ keep only the newer copy.`,
+          resyncFlow(v, "Preview resync", "")),
+        viewLog);
+    }
     if (paused === "baseline_changed" || paused === "needs_resync" || last?.outcome === "NeedsResync") {
       return h("section", { class: "recovery" },
         ...head(paused === "baseline_changed" ? "Settings changed: quick resync needed" : "Resync required",
-          paused === "baseline_changed" ? "The local folder or the excluded files changed. Preview a resync to continue syncing this vault." : last?.cause?.cause ?? S.pause.needs_resync),
-        ...resyncFlow(v, "Preview resync"), viewLog);
+          paused === "baseline_changed" ? "The local folder or the excluded files changed. Preview a resync to continue syncing this vault." : `${last?.cause?.cause ?? S.pause.needs_resync}.`),
+        ...details, ...resyncFlow(v, "Preview resync"), viewLog);
     }
     if (paused === "deletion_incomplete" || paused === "deleting" || paused === "unknown") {
       return h("section", { class: "recovery" },
@@ -163,7 +182,7 @@ export function vaultView(root: HTMLElement, params: URLSearchParams): View {
       h("div", { class: "row nowrap" }, closed, h("span", { class: "small" }, "minutes while Obsidian is closed")),
       h("label", { for: "vs-ex", class: "field-label" }, "Don’t sync these files"),
       ex,
-      h("p", { class: "muted small" }, "Always skipped: workspace files, .trash, .DS_Store, Thumbs.db. Changing this list asks for a quick resync of this vault."),
+      h("p", { class: "muted small" }, "Always skipped: workspace files, .trash, .DS_Store, Thumbs.db, Office’s temporary ~$ files. Changing this list asks for a quick resync of this vault."),
       h("span", { class: "field-label" }, "On this computer"),
       h("div", { class: "row nowrap" }, h("code", { class: "grow path" }, f.local),
         button("Move…", async () => {
@@ -215,9 +234,9 @@ export function vaultView(root: HTMLElement, params: URLSearchParams): View {
     if (!last) return null;
     return h("section", { class: "card" },
       h("h2", {}, "Last sync"),
-      h("p", { class: "small" }, `${localDateTime(last.started_at)} · ${outcomeLabel[last.outcome]} · ↑ ${last.uploads} · ↓ ${last.downloads}`, " · ",
+      h("p", { class: "small" }, `${localDateTime(last.started_at)} · ${runLabel(last)} · ↑ ${last.uploads} · ↓ ${last.downloads}`, " · ",
         h("a", { href: `#/logs?file=${encodeURIComponent(last.log_file)}` }, "View the log")),
-      last.hazards.length ? h("details", { open: last.hazards.some((x) => x.kind === "too_large") },
+      last.hazards.length ? h("details", { open: last.hazards.some((x) => x.kind === "too_large" || x.kind === "not_synced") },
         h("summary", {}, `File warnings (${last.hazards.length})`),
         h("ul", { class: "small" }, last.hazards.map((x) => h("li", {}, h("code", {}, x.original ?? x.path), ` — ${x.hint}`)))) : null,
       last.warnings.map((w) => banner("warn", `${w.cause}. ${w.fixes.join(" ")}`)));

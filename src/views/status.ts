@@ -2,7 +2,7 @@
 // before Obsidian opens, the pre-launch decision, and the Obsidian install/registration guidance.
 import { api, errText } from "../api";
 import { banner, brandMark, button, clear, copyText, h } from "../dom";
-import { bootLabel, bytes, outcomeLabel, progressFraction, progressText } from "../format";
+import { bootLabel, bytes, progressFraction, progressText, runLabel } from "../format";
 import type { View } from "../main";
 import { ctx, go, vaultName } from "../state";
 import { S } from "../strings";
@@ -46,7 +46,7 @@ export function statusView(root: HTMLElement, params: URLSearchParams, guidance:
     if (g) parts.push(obsidianGuidance(g));
     if (boot.stage === "decision") {
       const s = boot.summary;
-      parts.push(banner("error", h("strong", {}, outcomeLabel[s.outcome]), s.cause && !s.cause.cause.startsWith(outcomeLabel[s.outcome]) ? ` — ${s.cause.cause}` : ""));
+      parts.push(banner("error", h("strong", {}, runLabel(s)), s.cause && !s.cause.cause.startsWith(runLabel(s)) ? ` — ${s.cause.cause}` : ""));
       if (s.cause?.fixes.length) parts.push(h("ul", { class: "fixes" }, s.cause.fixes.map((x) => h("li", {}, x))));
       parts.push(h("div", { class: "row" },
         button("Retry", () => void api.prelaunchAction("retry", boot.vault), "primary"),

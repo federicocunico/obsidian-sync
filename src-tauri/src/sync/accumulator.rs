@@ -39,6 +39,31 @@ pub struct Conflict {
     pub copies: Vec<String>,
 }
 
+/// The error bisync gives as the reason it stopped ("Bisync critical error: …").
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CriticalError {
+    pub text: String,
+    /// Vault-relative path of the file the error is about, when it is about one.
+    pub file: Option<String>,
+}
+
+/// A file that could not be copied, and rclone's message about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedFile {
+    /// Vault-relative.
+    pub path: String,
+    pub error: String,
+}
+
+impl FailedFile {
+    /// Dropbox: the name is not allowed, whatever the content.
+    pub fn name_refused(&self) -> bool {
+        self.error.contains("disallowed_name")
+    }
+}
+
+const COPY_FAILED: &str = "Failed to copy: ";
+
 #[derive(Debug, Clone, Default)]
 pub struct Accumulator {
     pub stats: Stats,
@@ -60,8 +85,18 @@ pub struct Accumulator {
     /// Lines that are not JSON (e.g. emitted before the logger initialises).
     pub raw: Vec<String>,
     pub success_marker: bool,
+    /// Why bisync stopped. Kept apart from `errors`, which drops the newest lines when full.
+    pub critical: Option<CriticalError>,
+    /// The run discarded its baseline ("Must run --resync to recover"). The next normal sync can
+    /// still recover it from bisync's backup listings (`--recover`).
+    pub baseline_lost: bool,
+    /// Latest error of each object, bounded: finds the file of the critical error.
+    object_errors: Vec<(String, String)>,
     direction: Option<Direction>,
 }
+
+const CRITICAL_PREFIX: &str = "Bisync critical error: ";
+const BASELINE_LOST: &str = "Bisync aborted. Must run --resync";
 
 fn push_bounded(v: &mut Vec<String>, s: String, dropped: &mut u64) {
     if v.len() < MAX_MESSAGES {
@@ -112,9 +147,15 @@ impl Accumulator {
                 level,
                 msg,
                 object,
+                root,
                 skipped,
                 ..
-            } => self.push_log(*level, msg, object.as_deref(), skipped.as_deref()),
+            } => {
+                if *level >= Level::Error {
+                    self.note_failure(msg, object.as_deref(), *root);
+                }
+                self.push_log(*level, msg, object.as_deref(), skipped.as_deref())
+            }
         }
     }
 
@@ -134,6 +175,10 @@ impl Accumulator {
                 push_bounded(&mut self.warning_msgs, msg.to_string(), &mut d);
             }
             Level::Notice if !msg.starts_with("- ") => {
+                // bisync starts its copies over: files that failed may work now.
+                if msg.starts_with("Received error: ") && msg.contains("retrying as --resilient") {
+                    self.object_errors.clear();
+                }
                 push_bounded(&mut self.notices, line.clone(), &mut d);
             }
             _ => {}
@@ -217,6 +262,48 @@ impl Accumulator {
                 }
             }
         }
+    }
+
+    /// Track what stopped the run. For a file, bisync's closing line repeats the text of that
+    /// file's own error line ("Failed to copy: <text>"), which names it in `object`.
+    fn note_failure(&mut self, msg: &str, object: Option<&str>, root: bool) {
+        if root {
+            return;
+        }
+        if let Some(o) = object {
+            if let Some((_, m)) = self.object_errors.iter_mut().find(|(k, _)| k == o) {
+                *m = msg.to_string();
+            } else if self.object_errors.len() < MAX_NAMES {
+                self.object_errors.push((o.to_string(), msg.to_string()));
+            }
+        } else if let Some(text) = msg.strip_prefix(CRITICAL_PREFIX) {
+            let text = text.trim();
+            let file = self
+                .object_errors
+                .iter()
+                .rev()
+                .find(|(_, m)| !text.is_empty() && m.trim_end().ends_with(text))
+                .map(|(o, _)| o.clone());
+            self.critical = Some(CriticalError {
+                text: text.to_string(),
+                file,
+            });
+        } else if msg.starts_with(BASELINE_LOST) {
+            self.baseline_lost = true;
+        }
+    }
+
+    /// The files that made the run fail, after bisync's own retries.
+    pub fn failed_files(&self) -> Vec<FailedFile> {
+        let critical = self.critical.as_ref().and_then(|c| c.file.as_deref());
+        self.object_errors
+            .iter()
+            .filter(|(o, m)| m.starts_with(COPY_FAILED) || critical == Some(o))
+            .map(|(o, m)| FailedFile {
+                path: o.clone(),
+                error: m.strip_prefix(COPY_FAILED).unwrap_or(m).to_string(),
+            })
+            .collect()
     }
 
     /// Conflicts that bisync actually resolved by renaming both copies. Directories created on
@@ -392,12 +479,56 @@ mod tests {
                 level: Level::Error,
                 msg: format!("e{i}"),
                 object: None,
+                root: false,
                 skipped: None,
                 size: None,
             });
         }
         assert_eq!(a.errors.len(), MAX_MESSAGES);
         assert_eq!(a.errors_dropped, 25);
+    }
+
+    #[test]
+    fn critical_error_names_its_file() {
+        let a = run("filefail.log");
+        assert!(a.baseline_lost);
+        let c = a.critical.unwrap();
+        assert_eq!(c.file.as_deref(), Some("Daily/locked.md"));
+        assert!(c.text.ends_with("permission denied"), "{}", c.text);
+        let failed = run("filefail.log").failed_files();
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0].path, "Daily/locked.md");
+        assert!(failed[0].error.starts_with("failed to open"), "{failed:?}");
+        assert!(run("dropbox-name.log").failed_files()[0].name_refused());
+        // The baseline was missing already: nothing was lost by this run, no file is involved.
+        let a = run("needsresync.log");
+        assert!(!a.baseline_lost);
+        assert_eq!(a.critical.unwrap().file, None);
+    }
+
+    #[test]
+    fn closing_lines_survive_many_errors() {
+        let mut a = Accumulator::default();
+        let mut err = |object: Option<&str>, msg: &str| {
+            a.push(&RcloneEvent::Log {
+                level: Level::Error,
+                msg: msg.into(),
+                object: object.map(String::from),
+                root: false,
+                skipped: None,
+                size: None,
+            })
+        };
+        for i in 0..(MAX_MESSAGES + 100) {
+            err(
+                Some(&format!("n{i}.md")),
+                &format!("Failed to copy: open n{i}.md: denied"),
+            );
+        }
+        err(None, "Bisync critical error: open n550.md: denied");
+        err(None, "Bisync aborted. Must run --resync to recover.");
+        assert!(a.baseline_lost);
+        assert_eq!(a.critical.unwrap().file.as_deref(), Some("n550.md"));
     }
 
     #[test]

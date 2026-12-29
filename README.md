@@ -245,8 +245,19 @@ straight from your computer to your cloud provider. See [PRIVACY.md](PRIVACY.md)
 ## Troubleshooting
 
 - **A vault says "Needs attention":** click **Review**. Depending on the cause, the vault's page
-  offers *Preview resync*, *Restore*, *Confirm deletions* or *Log in again*. Only that vault is
+  offers *Try again*, *Preview resync*, *Restore*, *Confirm deletions* or *Log in again*. Only that vault is
   paused.
+- **"1 file not synced":** one file could not be synced, for example because another program keeps
+  it locked. Everything else goes on syncing. The vault's page lists the file and the reason under
+  *File warnings*. It syncs by itself once it can be read, or after you rename it if your cloud
+  provider refuses its name.
+- **"Could not sync …" or "The sync baseline is missing or out of date":** a sync stopped half
+  way and the automatic attempts that followed failed too. The app tries again every hour and when
+  it starts; **Try again** does it now. It runs a normal sync, which keeps both versions of a note
+  changed on both sides. Use **Preview resync** only if that does not help: a resync keeps just the
+  newer copy of files that differ, and a file deleted on one side only may come back.
+- **Word, Excel or PowerPoint files in a vault:** the temporary `~$…` file that Office keeps next
+  to an open document is never synced.
 - **A new vault does not open in Obsidian:** Obsidian only opens folders it already knows. When
   Obsidian is closed the app adds the vault to Obsidian's list for you (the previous list is
   kept as `obsidian.json.bak`). When Obsidian is running, quit it and

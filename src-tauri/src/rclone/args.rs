@@ -17,6 +17,20 @@ pub struct BisyncPaths<'a> {
     pub workdir: &'a Path,
     pub cache_dir: &'a Path,
     pub filters_file: &'a Path,
+    /// Vault-relative files to leave out of this run (`sync::skips`).
+    pub skip: &'a [String],
+}
+
+/// An rclone filter pattern that matches exactly one vault-relative path.
+fn exact_pattern(path: &str) -> String {
+    let mut p = String::from("/");
+    for c in path.chars() {
+        if matches!(c, '*' | '?' | '[' | ']' | '{' | '}' | '\\') {
+            p.push('\\');
+        }
+        p.push(c);
+    }
+    p
 }
 
 fn s(p: &Path) -> String {
@@ -51,6 +65,12 @@ pub fn bisync(vault: &str, remote: &str, paths: &BisyncPaths<'_>, opts: BisyncOp
         "--max-delete".into(),
         "50".into(),
     ];
+    for p in crate::config::filters::ALWAYS_EXCLUDED {
+        a.extend(["--exclude".into(), p.to_string()]);
+    }
+    for p in paths.skip {
+        a.extend(["--exclude".into(), exact_pattern(p)]);
+    }
     a.extend(json_log_flags());
     if opts.resync {
         a.extend(["--resync".into(), "--resync-mode".into(), "newer".into()]);
@@ -189,7 +209,7 @@ mod tests {
     const BASE: &str = "bisync /v p_a:Obsidian --workdir /data/bisync --cache-dir /data/rclone-cache \
 --filters-file /cfg/filters.txt --create-empty-src-dirs --compare size,modtime --resilient --recover \
 --max-lock 2m --conflict-resolve none --conflict-loser num --conflict-suffix conflict \
---suffix-keep-extension --max-delete 50 --use-json-log --log-level INFO --stats 1s";
+--suffix-keep-extension --max-delete 50 --exclude ~$* --use-json-log --log-level INFO --stats 1s";
 
     fn argv(opts: BisyncOpts) -> String {
         let (w, c, f) = paths();
@@ -197,6 +217,7 @@ mod tests {
             workdir: &w,
             cache_dir: &c,
             filters_file: &f,
+            skip: &[],
         };
         bisync("/v", "p_a:Obsidian", &p, opts).join(" ")
     }
@@ -244,6 +265,25 @@ mod tests {
             }),
             format!("{BASE} --force")
         );
+    }
+
+    #[test]
+    fn skipped_files_are_excluded_exactly() {
+        let (w, c, f) = paths();
+        let p = BisyncPaths {
+            workdir: &w,
+            cache_dir: &c,
+            filters_file: &f,
+            skip: &["Daily/a[1] {x}, b*?.md".into()],
+        };
+        let a = bisync("/v", "p_a:V", &p, BisyncOpts::default());
+        let ex: Vec<_> = a
+            .iter()
+            .zip(a.iter().skip(1))
+            .filter(|(k, _)| *k == "--exclude")
+            .map(|(_, v)| v.as_str())
+            .collect();
+        assert_eq!(ex, ["~$*", r"/Daily/a\[1\] \{x\}, b\*\?.md"]);
     }
 
     #[test]

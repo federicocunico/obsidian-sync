@@ -1,7 +1,7 @@
 // Log viewer (tray-ui spec): runs and validations newest first, full redacted output.
 import { api, errText } from "../api";
 import { banner, button, clear, h } from "../dom";
-import { duration, localDateTime, outcomeLabel, outcomeTone } from "../format";
+import { duration, localDateTime, outcomeTone, runLabel } from "../format";
 import type { View } from "../main";
 import type { RunSummary } from "../types";
 
@@ -33,7 +33,7 @@ export function logsView(root: HTMLElement, selectedFile: string | null): View {
       h("div", { class: "logs" },
         h("ul", { class: "runs" }, runs.map((r) => h("li", { class: r.log_file === selected ? "selected" : "" },
           h("button", { class: `link tone-${outcomeTone(r.outcome)}`, onclick: () => void open(r.log_file) },
-            `${localDateTime(r.started_at)} · ${r.kind} · ${outcomeLabel[r.outcome]} · ${duration(r.duration_ms)}`)))),
+            `${localDateTime(r.started_at)} · ${r.kind} · ${runLabel(r)} · ${duration(r.duration_ms)}`)))),
         h("div", { class: "log" },
           sel?.cause ? banner("error", `${sel.cause.cause}. ${sel.cause.fixes.join(" ")}`) : null,
           text ? h("pre", {}, text) : h("p", { class: "muted" }, "Select a run to see its full output."))));

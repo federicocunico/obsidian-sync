@@ -43,6 +43,8 @@ pub enum HazardKind {
         size: u64,
         limit: u64,
     },
+    /// It could not be synced, so it is left out until it can (`sync::skips`).
+    NotSynced,
 }
 
 impl Hazard {

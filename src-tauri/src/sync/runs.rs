@@ -161,6 +161,7 @@ mod tests {
             hazards: vec![],
             preview: None,
             log_file: format!("run-{i}.log"),
+            newly_skipped: vec![],
             vault: None,
         }
     }

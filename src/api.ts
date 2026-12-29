@@ -52,6 +52,7 @@ export const api = {
   runResync: (vaultId: string) => invoke<RunSummary>("run_resync", { vaultId }),
   confirmDeletions: (vaultId: string) => invoke<RunSummary>("confirm_deletions", { vaultId }),
   syncNow: (vaultId: string) => invoke<RunSummary>("sync_now", { vaultId }),
+  retrySync: (vaultId: string) => invoke<RunSummary>("retry_sync", { vaultId }),
   syncAll: () => invoke<void>("sync_all"),
   openVault: (vaultId: string) => invoke<OpenResult | null>("open_vault", { vaultId }),
   showVaultFolder: (vaultId: string) => invoke<void>("show_vault_folder", { vaultId }),

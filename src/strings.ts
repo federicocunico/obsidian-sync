@@ -16,6 +16,8 @@ export const S = {
     Cancelled: "Cancelled",
     EngineError: "Sync engine error",
   } satisfies Record<Outcome, string>,
+  /** A sync that stopped half way and that a normal sync may still recover. */
+  didNotFinish: "Did not finish",
   pause: {
     needs_resync: "a resync is required",
     safety_stop: "safety stop",
@@ -42,6 +44,7 @@ export const S = {
     notSynced: "Not synced yet",
     syncedAt: (t: string) => `Synced ${t}`,
     warnings: "warnings",
+    notSyncedFiles: (n: number) => (n === 1 ? "1 file not synced" : `${n} files not synced`),
     conflicts: "conflicts",
     retry: "Will retry",
     paused: "Sync paused",

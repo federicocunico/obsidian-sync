@@ -781,7 +781,11 @@ pub async fn preview_resync(core: Core<'_>, vault_id: String) -> Res<PreviewDto>
 }
 
 async fn run_job(core: &AppCore, job: Job) -> Res<RunSummary> {
-    match coord(core)?.request(job).await {
+    run_result(coord(core)?.request(job).await)
+}
+
+fn run_result(r: JobResult) -> Res<RunSummary> {
+    match r {
         JobResult::Run(s) => Ok(s),
         JobResult::Rejected(r) => Err(rejection_text(&r)),
         _ => Err("Unexpected result".into()),
@@ -801,6 +805,15 @@ pub async fn confirm_deletions(core: Core<'_>, vault_id: String) -> Res<RunSumma
 #[tauri::command]
 pub async fn sync_now(core: Core<'_>, vault_id: String) -> Res<RunSummary> {
     run_job(&core, Job::Sync(vault_id, SyncKind::Manual)).await
+}
+
+/// "Try again" on a vault paused because a sync could not finish: a normal sync, no resync.
+#[tauri::command]
+pub async fn retry_sync(core: Core<'_>, vault_id: String) -> Res<RunSummary> {
+    match coord(&core)?.retry(&vault_id).await {
+        Some(r) => run_result(r),
+        None => Err("This vault is not waiting for a resync".into()),
+    }
 }
 
 /// Request a sync of every vault that is not paused.

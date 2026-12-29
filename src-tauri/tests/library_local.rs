@@ -126,6 +126,7 @@ fn rig() -> Rig {
         provider: core.clone(),
         runlog: Arc::new(RunLog::new(paths.runs_dir())),
         on_step: Arc::new(|_| {}),
+        skips: Default::default(),
     };
     Rig {
         _tmp: tmp,

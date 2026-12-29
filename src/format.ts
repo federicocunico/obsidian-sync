@@ -146,12 +146,23 @@ export function vaultBadge(c: CoordStatus | null, v: VaultStatus | undefined): B
   // copies are gone (conflict-tracking spec).
   if (v.last.outcome === "Success" || v.last.outcome === "SuccessWithConflicts") {
     if (v.unresolved_conflicts?.length) return { tone: "warn", label: `${S.vault.syncedAt(t)} · ${S.vault.conflicts}` };
+    const skipped = v.last.hazards.filter((x) => x.kind === "not_synced").length;
+    if (skipped) return { tone: "warn", label: S.vault.notSyncedFiles(skipped) };
     return v.last.hazards.some(isWarningHazard) ? { tone: "warn", label: `${S.vault.syncedAt(t)} · ${S.vault.warnings}` } : { tone: "ok", label: S.vault.syncedAt(t) };
   }
   return outcomeTone(v.last.outcome) === "warn" ? { tone: "warn", label: S.vault.retry } : { tone: "error", label: S.vault.attention };
 }
 
-/** One line explaining a vault that needs attention. */
+/** A run's outcome in words. "Resync required" only when nothing but a resync helps. */
+export function runLabel(r: RunSummary): string {
+  return r.outcome === "NeedsResync" && r.cause && r.cause.rule_id !== "baseline_missing" ? S.didNotFinish : outcomeLabel[r.outcome];
+}
+
+/** A normal sync may still recover this paused vault, so "Try again" makes sense (tray-ui spec). */
+export function canRetrySync(v: VaultStatus): boolean {
+  return v.paused === "needs_resync" && v.initialized && v.last?.cause?.rule_id !== "baseline_missing";
+}
+
 /** The safety stop bisync raises when every file on one side changed (sync-engine spec). */
 export function isAllFilesChanged(last: RunSummary | null | undefined): boolean {
   return last?.outcome === "SafetyStop" && last.cause?.rule_id === "all_files_changed";
@@ -172,6 +183,7 @@ export function allChangedRecovery(provider: string) {
   };
 }
 
+/** One line explaining a vault that needs attention. */
 export function attentionText(v: VaultStatus): string | null {
   const last = v.last;
   if (last?.outcome === "SafetyStop" && last.blocked) {

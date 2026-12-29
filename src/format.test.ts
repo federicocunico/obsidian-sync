@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   allChangedRecovery, isAllFilesChanged,
-  attentionText, bytes, crumbs, deleteButton, dropGroupAt, dropSummary, duration, entryDate, needsRecovery, openedVault, outcomeTone, parseExcludes, parseInterval,
+  attentionText, bytes, canRetrySync, runLabel, crumbs, deleteButton, dropGroupAt, dropSummary, duration, entryDate, needsRecovery, openedVault, outcomeTone, parseExcludes, parseInterval,
   parseRoute, progressFraction, providerLine, shortDate, summaryLine, vaultBadge,
 } from "./format";
 import type { CoordStatus, Profile, RemoteEntry, RunSummary, Vault, VaultStatus } from "./types";
@@ -33,6 +33,42 @@ describe("all-files-changed safety stop", () => {
     expect(m.restore.title).toBe("Restore from Dropbox");
     expect(m.force.button).toBe("Sync anyway…");
     expect(m.force.confirm).toMatch(/^Sync anyway\?/);
+  });
+});
+
+describe("try again after a failed sync", () => {
+  const failed = (rule_id: string, cause = "c"): RunSummary =>
+    ({ ...run("NeedsResync"), cause: { rule_id, outcome: "NeedsResync", cause, fixes: [], excerpt: "" } });
+  const paused = (last: RunSummary | null, extra: Partial<VaultStatus> = {}) => vs("a", { paused: "needs_resync", last, ...extra });
+  it("is offered when a normal sync may recover", () => {
+    expect(canRetrySync(paused(failed("file_failed")))).toBe(true);
+    // The generic cause, also as saved by earlier versions.
+    expect(canRetrySync(paused(failed("needs_resync")))).toBe(true);
+    // A resync preview that failed offline replaced the last result.
+    expect(canRetrySync(paused({ ...run("TransientError"), cause: { ...failed("network").cause!, outcome: "TransientError" } }))).toBe(true);
+  });
+  it("is not offered when only a resync helps, or for other pauses", () => {
+    expect(canRetrySync(paused(failed("baseline_missing")))).toBe(false);
+    expect(canRetrySync(paused(failed("file_failed"), { initialized: false }))).toBe(false);
+    expect(canRetrySync(vs("a", { paused: "baseline_changed", last: failed("file_failed") }))).toBe(false);
+    expect(canRetrySync(vs("a", { last: run("Success") }))).toBe(false);
+  });
+  it("labels the run as unfinished unless only a resync helps", () => {
+    expect(runLabel(failed("file_failed"))).toBe("Did not finish");
+    expect(runLabel(failed("baseline_missing"))).toBe("Resync required");
+    expect(runLabel(run("NeedsResync"))).toBe("Resync required");
+    expect(runLabel(run("Success"))).toBe("Success");
+  });
+  it("counts the files left out of a sync on the vault card", () => {
+    const hazard = (path: string, kind = "not_synced") => ({ path, kind, hint: "h" });
+    const label = (hazards: RunSummary["hazards"]) => vaultBadge(coord([]), vs("a", { last: { ...run("Success"), hazards } }));
+    expect(label([hazard("a.md")]).label).toBe("1 file not synced");
+    expect(label([hazard("a.md"), hazard("b.md"), hazard("c:.md", "forbidden_chars")]).label).toBe("2 files not synced");
+    expect(label([hazard("a.md")]).tone).toBe("warn");
+    expect(label([]).tone).toBe("ok");
+  });
+  it("names the file on the vault card", () => {
+    expect(attentionText(paused(failed("file_failed", 'Could not sync "Daily/today.md"')))).toBe('Could not sync "Daily/today.md"');
   });
 });
 

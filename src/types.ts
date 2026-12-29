@@ -25,6 +25,8 @@ export interface RunSummary {
   cause: MatchedCause | null; warnings: MatchedCause[]; blocked: BlockedDeletions | null;
   uploads: number; downloads: number; bytes: number; conflicts: Conflict[]; hazards: Hazard[];
   preview: Preview | null; log_file: string;
+  /** Files this sync gave up on for the first time; every one left out is in `hazards` (`not_synced`). */
+  newly_skipped?: string[];
 }
 
 export interface Progress {

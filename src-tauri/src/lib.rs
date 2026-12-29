@@ -100,6 +100,7 @@ pub fn run() {
             commands::run_resync,
             commands::confirm_deletions,
             commands::sync_now,
+            commands::retry_sync,
             commands::sync_all,
             commands::open_vault,
             commands::show_vault_folder,

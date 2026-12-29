@@ -206,6 +206,7 @@ pub trait Executor: Send + Sync + 'static {
     ) -> impl std::future::Future<Output = JobResult> + Send;
 }
 
+#[derive(Clone)]
 pub struct ExecCtx {
     pub cancel: watch::Receiver<Option<Duration>>,
     pub progress: Arc<dyn Fn(Progress) + Send + Sync>,
@@ -280,6 +281,24 @@ impl CoordinatorHandle {
         }
         rx.await
             .unwrap_or(JobResult::Rejected(Rejection::ShuttingDown))
+    }
+    /// Resume a vault paused with `NeedsResync` and run a normal sync, which may restore the
+    /// baseline (tray-ui spec: try again). `None` when the vault is not paused that way, or
+    /// never completed its first resync. Clearing the pause re-checks the vault's settings, so
+    /// a changed folder or exclusion list still asks for a resync.
+    pub async fn retry(&self, vault: &str) -> Option<JobResult> {
+        let ok = self
+            .status()
+            .vault(vault)
+            .is_some_and(|v| v.paused == Some(PauseReason::NeedsResync) && v.initialized);
+        if !ok {
+            return None;
+        }
+        self.set_paused(vault, None);
+        Some(
+            self.request(Job::Sync(vault.to_string(), SyncKind::Manual))
+                .await,
+        )
     }
     /// Fire-and-forget submit.
     pub fn submit(&self, job: Job) {
@@ -359,6 +378,19 @@ pub const CANCEL_GRACE: Duration = Duration::from_secs(40);
 /// On quit, graceful termination starts this long before the quit budget ends.
 pub const QUIT_GRACE: Duration = Duration::from_secs(35);
 pub const TRANSIENT_NOTIFY_AT: u32 = 3;
+/// A vault paused by a sync that did not finish tries again by itself after this long.
+pub const RESUME_AFTER: Duration = Duration::from_secs(60 * 60);
+
+/// Paused because a sync lost its baseline, which a normal sync may still restore. Not when the
+/// baseline is known to be missing: only a resync helps then, and the user must confirm it.
+fn resumes_by_itself(s: &State) -> bool {
+    s.paused == Some(PauseReason::NeedsResync)
+        && s.initialized
+        && s.last_outcome.as_ref().is_some_and(|r| {
+            let rule = r.cause.as_ref().map(|c| c.rule_id.as_str());
+            rule != Some(crate::rclone::errors::BASELINE_MISSING)
+        })
+}
 
 struct Active {
     job: Job,
@@ -479,7 +511,13 @@ impl<E: Executor, C: Clock> Inner<E, C> {
         let ids = (self.hooks.vaults)();
         for id in &ids {
             if !self.vaults.contains_key(id) {
-                let state = (self.hooks.load_state)(id);
+                let mut state = (self.hooks.load_state)(id);
+                // Also vaults that an earlier version paused for a single file.
+                if resumes_by_itself(&state) {
+                    log::info!("{id} was paused by a sync that did not finish: trying again");
+                    state.paused = None;
+                    (self.hooks.save_state)(id, &state);
+                }
                 self.vaults.insert(
                     id.clone(),
                     VaultRt {
@@ -985,10 +1023,26 @@ impl<E: Executor, C: Clock> Inner<E, C> {
         Some(rt.last_run_end? + every)
     }
 
+    /// Lift the pause of a vault whose last sync did not finish, so that its next periodic sync
+    /// runs: nobody has to notice the pause for the vault to sync again.
+    fn resume_after_a_while(&mut self, id: &str, now: SystemTime) {
+        let Some(rt) = self.vaults.get_mut(id) else {
+            return;
+        };
+        let waited = rt.last_run_end.is_some_and(|t| now >= t + RESUME_AFTER);
+        if waited && resumes_by_itself(&rt.state) {
+            log::info!("{id} is paused by a sync that did not finish: trying again");
+            rt.state.paused = None;
+            (self.hooks.save_state)(id, &rt.state);
+            self.refresh_initialized(id);
+        }
+    }
+
     fn on_tick(&mut self, done: &mpsc::UnboundedSender<Done>) {
         let now = self.clock.now();
         let mut due: Vec<(SystemTime, VaultId)> = vec![];
         for id in self.order.clone() {
+            self.resume_after_a_while(&id, now);
             let eligible = {
                 let Some(rt) = self.vaults.get(&id) else {
                     continue;
@@ -1061,6 +1115,7 @@ mod tests {
             hazards: vec![],
             preview: None,
             log_file: "x.log".into(),
+            newly_skipped: vec![],
             vault: None,
         }
     }
@@ -1369,6 +1424,130 @@ mod tests {
                 "end final:v"
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn try_again_resumes_or_pauses_again() {
+        let mut st = initialized_state();
+        st.paused = Some(PauseReason::NeedsResync);
+        let r = rig(true, st);
+        r.fake.outcomes.lock().unwrap().insert(
+            "v".into(),
+            VecDeque::from([Outcome::NeedsResync, Outcome::Success]),
+        );
+        settle().await;
+        let paused = || r.h.status().vault("v").unwrap().paused;
+        // Still failing: paused again.
+        let res = r.h.retry("v").await;
+        assert!(
+            matches!(&res, Some(JobResult::Run(s)) if s.outcome == Outcome::NeedsResync),
+            "{res:?}"
+        );
+        settle().await;
+        assert_eq!(paused(), Some(PauseReason::NeedsResync));
+        // Fixed: resumed, without a resync.
+        let res = r.h.retry("v").await;
+        assert!(matches!(&res, Some(JobResult::Run(s)) if s.outcome == Outcome::Success));
+        settle().await;
+        assert_eq!(paused(), None);
+        assert_eq!(r.saved.lock().unwrap()["v"].paused, None);
+        // Nothing to retry on a vault that is not paused.
+        assert_eq!(r.h.retry("v").await, None);
+    }
+
+    fn paused_by(cause: crate::rclone::errors::MatchedCause) -> State {
+        let mut last = summary(&sync("v", SyncKind::Periodic), Outcome::NeedsResync);
+        last.cause = Some(cause);
+        State {
+            paused: Some(PauseReason::NeedsResync),
+            last_outcome: Some(last),
+            ..initialized_state()
+        }
+    }
+
+    fn baseline_missing() -> crate::rclone::errors::MatchedCause {
+        let line = "cannot find prior Path1 or Path2 listings";
+        crate::rclone::errors::match_lines([line]).unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_unfinished_sync_resumes_at_startup() {
+        // As saved by earlier versions: the generic cause.
+        let r = rig(true, paused_by(crate::rclone::errors::baseline_lost("")));
+        settle().await;
+        assert_eq!(r.h.status().vault("v").unwrap().paused, None);
+        assert_eq!(r.saved.lock().unwrap()["v"].paused, None);
+        let res = r.h.request(sync("v", SyncKind::PreLaunch)).await;
+        assert!(matches!(res, JobResult::Run(s) if s.outcome == Outcome::Success));
+        // Only a resync helps here, and the user must confirm it.
+        let r = rig(true, paused_by(baseline_missing()));
+        settle().await;
+        let paused = r.h.status().vault("v").unwrap().paused;
+        assert_eq!(paused, Some(PauseReason::NeedsResync));
+    }
+
+    #[tokio::test]
+    async fn an_unfinished_sync_resumes_after_an_hour() {
+        let r = rig(true, initialized_state());
+        settle().await;
+        let paused = || r.h.status().vault("v").unwrap().paused;
+        let next = VecDeque::from([Outcome::NeedsResync]);
+        r.fake.outcomes.lock().unwrap().insert("v".into(), next);
+        r.h.request(sync("v", SyncKind::Periodic)).await;
+        settle().await;
+        assert_eq!(paused(), Some(PauseReason::NeedsResync));
+        let runs = r.fake.log().len();
+        r.clock.advance(RESUME_AFTER - Duration::from_secs(1));
+        settle().await;
+        assert_eq!(r.fake.log().len(), runs, "not yet");
+        r.clock.advance(Duration::from_secs(1));
+        settle().await;
+        assert_eq!(paused(), None);
+        assert_eq!(r.fake.log().len(), runs + 2, "{:?}", r.fake.log());
+    }
+
+    #[test]
+    fn what_resumes_by_itself() {
+        let file = || crate::rclone::errors::file_failed("a.md", "");
+        assert!(resumes_by_itself(&paused_by(file())));
+        assert!(!resumes_by_itself(&paused_by(baseline_missing())));
+        for s in [
+            State {
+                paused: Some(PauseReason::SafetyStop),
+                ..paused_by(file())
+            },
+            State {
+                initialized: false,
+                ..paused_by(file())
+            },
+            State {
+                paused: None,
+                ..paused_by(file())
+            },
+        ] {
+            assert!(!resumes_by_itself(&s));
+        }
+    }
+
+    #[tokio::test]
+    async fn try_again_is_only_for_a_lost_baseline() {
+        for (initialized, reason) in [
+            (true, PauseReason::SafetyStop),
+            (true, PauseReason::BaselineChanged),
+            // The first resync never completed: there is no baseline to restore.
+            (false, PauseReason::NeedsResync),
+        ] {
+            let mut st = if initialized {
+                initialized_state()
+            } else {
+                State::default()
+            };
+            st.paused = Some(reason);
+            let r = rig(true, st);
+            settle().await;
+            assert_eq!(r.h.retry("v").await, None, "{reason:?}");
+            assert_eq!(r.h.status().vault("v").unwrap().paused, Some(reason));
+        }
     }
 
     #[tokio::test]

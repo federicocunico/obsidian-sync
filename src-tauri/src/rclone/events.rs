@@ -78,6 +78,8 @@ pub enum RcloneEvent {
         level: Level,
         msg: String,
         object: Option<String>,
+        /// `object` describes a whole side ("Dropbox root 'Obsidian/Vault'"), not a file or folder.
+        root: bool,
         /// The `skipped` field of dry-run lines (e.g. `copy`, `delete`).
         skipped: Option<String>,
         size: Option<i64>,
@@ -90,6 +92,9 @@ struct JsonLine {
     level: Option<String>,
     msg: Option<String>,
     object: Option<serde_json::Value>,
+    /// Go type of `object`, e.g. `*local.Object` or `*dropbox.Fs`.
+    #[serde(rename = "objectType")]
+    object_type: Option<String>,
     skipped: Option<String>,
     size: Option<i64>,
     stats: Option<Stats>,
@@ -119,6 +124,7 @@ pub fn parse(line: &str) -> RcloneEvent {
                     level: Level::parse(j.level.as_deref().unwrap_or("info")),
                     msg: strip_ansi(j.msg.as_deref().unwrap_or("")),
                     object,
+                    root: j.object_type.is_some_and(|t| t.ends_with(".Fs")),
                     skipped: j.skipped,
                     size: j.size,
                 };

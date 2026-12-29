@@ -16,6 +16,10 @@ pub struct ErrorRule {
     pub fixes: &'static [&'static str],
 }
 
+/// The baseline is gone and a normal sync cannot bring it back: only a resync helps.
+pub const BASELINE_MISSING: &str = "baseline_missing";
+const BASELINE_CAUSE: &str = "The sync baseline is missing or out of date, so a resync is required";
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MatchedCause {
     pub rule_id: String,
@@ -78,11 +82,14 @@ pub static RULES: LazyLock<Vec<ErrorRule>> = LazyLock::new(|| {
                 "Choose \"Sync anyway\" from the recovery screen if the changes are intended",
             ],
         ),
+        // Only messages that mean a normal sync cannot recover. "Must run --resync to recover"
+        // closes every run that fails while applying changes and says nothing about the reason:
+        // see `sync::classify`.
         rule(
-            "needs_resync",
-            r"(?i)must run --resync|cannot find prior Path1 or Path2 listings|--resync is required|resync required",
+            BASELINE_MISSING,
+            r"(?i)cannot find prior Path1 or Path2 listings|\(must run --resync\)|--resync is required|resync required",
             NeedsResync,
-            "The sync baseline is missing or out of date, so a resync is required",
+            BASELINE_CAUSE,
             &["Preview and run a resync from the recovery screen"],
         ),
         rule(
@@ -212,6 +219,46 @@ pub static WARNING_RULES: LazyLock<Vec<ErrorRule>> = LazyLock::new(|| {
     )]
 });
 
+/// One file (or folder) stopped the run and no account-level rule explains why.
+pub fn file_failed(path: &str, excerpt: &str) -> MatchedCause {
+    MatchedCause {
+        rule_id: "file_failed".into(),
+        outcome: Outcome::NeedsResync,
+        cause: format!("Could not sync \"{path}\""),
+        fixes: vec![
+            "Close other programs that may be using the file, and check that it opens".into(),
+            "If its name has unusual characters, rename it".into(),
+        ],
+        excerpt: excerpt.chars().take(600).collect(),
+    }
+}
+
+/// The provider refuses the file's name, so it can never be uploaded under it.
+pub fn name_refused(path: &str, excerpt: &str) -> MatchedCause {
+    let fixes = [
+        "Rename the file, then try again",
+        "Or add it to \"Don’t sync these files\" in the vault's settings",
+    ];
+    MatchedCause {
+        rule_id: "name_refused".into(),
+        outcome: Outcome::NeedsResync,
+        cause: format!("The cloud provider does not accept the file name \"{path}\""),
+        fixes: fixes.iter().map(|s| s.to_string()).collect(),
+        excerpt: excerpt.chars().take(600).collect(),
+    }
+}
+
+/// The run lost its baseline and gave no reason that a rule explains.
+pub fn baseline_lost(excerpt: &str) -> MatchedCause {
+    MatchedCause {
+        rule_id: "needs_resync".into(),
+        outcome: Outcome::NeedsResync,
+        cause: BASELINE_CAUSE.into(),
+        fixes: vec!["If it keeps happening, open the log to see what stopped the sync".into()],
+        excerpt: excerpt.chars().take(600).collect(),
+    }
+}
+
 pub const UNRECOGNISED: &str = "Unrecognised error";
 
 fn to_cause(r: &ErrorRule, excerpt: &str) -> MatchedCause {
@@ -271,8 +318,10 @@ mod tests {
     fn captured_fixtures_map_to_rules() {
         assert_eq!(m("toomany.log").rule_id, "safety_too_many_deletes");
         assert_eq!(m("safety.log").rule_id, "safety_empty_listing");
-        assert_eq!(m("needsresync.log").rule_id, "needs_resync");
-        assert_eq!(m("filt.log").rule_id, "needs_resync");
+        assert_eq!(m("needsresync.log").rule_id, BASELINE_MISSING);
+        assert_eq!(m("filt.log").rule_id, BASELINE_MISSING);
+        // The closing line alone is not a cause (sync::classify).
+        assert!(match_lines(["Bisync aborted. Must run --resync to recover."]).is_none());
         assert_eq!(m("cfgerr.log").rule_id, "config_missing_section");
         assert_eq!(m("notfound.log").rule_id, "config_not_found");
         let off = m("off.log");
@@ -325,6 +374,7 @@ mod tests {
         for r in RULES.iter().chain(WARNING_RULES.iter()) {
             assert!(!r.fixes.is_empty(), "{} has no fix", r.id);
         }
+        assert!(!file_failed("a.md", "").fixes.is_empty() && !baseline_lost("").fixes.is_empty());
         assert!(match_lines(["something odd happened"]).is_none());
         assert_eq!(unrecognised("x").cause, "Unrecognised error");
     }

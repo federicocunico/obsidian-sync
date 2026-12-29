@@ -32,6 +32,7 @@ const COMMANDS: &[&str] = &[
     "run_resync",
     "confirm_deletions",
     "sync_now",
+    "retry_sync",
     "sync_all",
     "open_vault",
     "show_vault_folder",

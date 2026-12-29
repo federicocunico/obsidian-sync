@@ -367,6 +367,7 @@ pub async fn run<E: Engine>(
         hazards: vec![],
         preview: None,
         log_file: diag_file,
+        newly_skipped: vec![],
         vault: None,
     };
     let _ = runlog.append(summary);

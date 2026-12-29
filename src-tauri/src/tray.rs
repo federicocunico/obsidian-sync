@@ -335,6 +335,7 @@ mod tests {
             hazards: vec![],
             preview: None,
             log_file: "x".into(),
+            newly_skipped: vec![],
             vault: None,
         })
     }

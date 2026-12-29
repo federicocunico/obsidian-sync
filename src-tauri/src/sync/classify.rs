@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
-use super::accumulator::{Accumulator, Conflict, DirectionCounts};
+use super::accumulator::{Accumulator, Conflict, DirectionCounts, FailedFile};
 use crate::rclone::errors::{self, MatchedCause};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -126,6 +126,53 @@ fn excerpt(acc: &Accumulator) -> String {
     lines[n.saturating_sub(5)..].join("\n")
 }
 
+/// Why a run that lost its baseline stopped (sync-engine spec: underlying cause). Only the
+/// critical error is matched: other error lines may be about files that a retry fixed.
+fn lost_baseline_cause(acc: &Accumulator) -> MatchedCause {
+    let Some(critical) = &acc.critical else {
+        return errors::baseline_lost(&excerpt(acc));
+    };
+    let text = critical.text.as_str();
+    let Some(file) = &critical.file else {
+        return errors::match_lines([text]).unwrap_or_else(|| errors::baseline_lost(text));
+    };
+    let reason = without_path(file, text);
+    match account_problem(&reason) {
+        Some(m) => MatchedCause {
+            excerpt: text.chars().take(600).collect(),
+            ..m
+        },
+        _ if reason.contains("disallowed_name") => errors::name_refused(file, text),
+        _ => errors::file_failed(file, text),
+    }
+}
+
+/// An error message without the path of the file it is about, which must not match a rule. A
+/// very short name cannot, and removing it could break up the words around it.
+fn without_path(file: &str, text: &str) -> String {
+    if file.len() < 5 {
+        text.to_string()
+    } else {
+        text.replace(file, "").replace(&file.replace('/', "\\"), "")
+    }
+}
+
+/// Network, quota or login: not the file's fault. The other rules do not count for an error
+/// about a file: "not found" is the file, not the vault's folder.
+fn account_problem(reason: &str) -> Option<MatchedCause> {
+    errors::match_lines([reason]).filter(|m| {
+        matches!(
+            m.outcome,
+            Outcome::QuotaExceeded | Outcome::AuthError | Outcome::TransientError
+        )
+    })
+}
+
+/// Whether the file itself cannot be synced, so that later runs should leave it out.
+pub fn file_is_the_problem(f: &FailedFile) -> bool {
+    account_problem(&without_path(&f.path, &f.error)).is_none()
+}
+
 pub fn classify(term: Termination, acc: &Accumulator, scan: &PostScan) -> Classification {
     let lines = acc.rule_lines();
     let warnings = errors::match_warnings(acc.warning_rule_lines());
@@ -168,7 +215,12 @@ pub fn classify(term: Termination, acc: &Accumulator, scan: &PostScan) -> Classi
     // 3–8. Rule table (only consulted when the run failed: rclone logs error-level lines such as
     // "md5 differ" during successful conflict handling).
     if !exit_ok {
-        if let Some(m) = errors::match_lines(lines.iter().copied()) {
+        let cause = if acc.baseline_lost {
+            Some(lost_baseline_cause(acc))
+        } else {
+            errors::match_lines(lines.iter().copied())
+        };
+        if let Some(m) = cause {
             let mut c = mk(m.outcome, Some(m));
             if c.outcome == Outcome::SafetyStop {
                 c.blocked = blocked(acc);
@@ -218,6 +270,9 @@ pub struct RunSummary {
     pub preview: Option<Preview>,
     /// File name inside `runs/`.
     pub log_file: String,
+    /// Files this sync gave up on for the first time (their reason is in `hazards`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub newly_skipped: Vec<String>,
     /// The vault the run belongs to (run history retention); none for account validation
     /// and for runs recorded before this field existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -236,6 +291,26 @@ pub struct Preview {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_network_error_is_not_the_files_fault() {
+        let blame = |path: &str, error: &str| {
+            super::file_is_the_problem(&super::FailedFile {
+                path: path.into(),
+                error: error.into(),
+            })
+        };
+        assert!(!blame(
+            "a.md",
+            "dial tcp: lookup api.dropboxapi.com: no such host"
+        ));
+        assert!(blame("a.md", "open /v/a.md: permission denied"));
+        assert!(blame(
+            "Error 401 notes.md",
+            "open /v/Error 401 notes.md: permission denied"
+        ));
+        assert!(blame("gone.md", "object not found"));
+    }
+
     use super::*;
     use crate::rclone::events::{fixture, parse};
 
@@ -302,6 +377,135 @@ mod tests {
         }
         let r = classify(Termination::Exited(1), &a, &PostScan::default());
         assert_eq!(r.outcome, Outcome::TransientError, "{:?}", r.cause);
+    }
+
+    /// A failed run that ends as bisync does when applying changes fails.
+    fn lost(file: Option<&str>, reason: &str) -> Classification {
+        let mut a = Accumulator::default();
+        if let Some(f) = file {
+            // An earlier file whose error an internal retry fixed must not matter.
+            let other = "Failed to copy: dial tcp: no such host";
+            a.push(&parse(&line("error", Some("other.md"), other)));
+            let msg = format!("Failed to copy: {reason}");
+            a.push(&parse(&line("error", Some(f), &msg)));
+        }
+        for m in [
+            format!("Bisync critical error: {reason}"),
+            "Bisync aborted. Must run --resync to recover.".into(),
+        ] {
+            a.push(&parse(&line("error", None, &m)));
+        }
+        classify(Termination::Exited(7), &a, &PostScan::default())
+    }
+
+    fn id(c: &Classification) -> (Outcome, &str) {
+        (c.outcome, c.cause.as_ref().unwrap().rule_id.as_str())
+    }
+
+    #[test]
+    fn a_file_that_fails_is_named() {
+        // Captured: a note without read permission.
+        let r = c("filefail.log", Termination::Exited(7));
+        assert_eq!(id(&r), (Outcome::NeedsResync, "file_failed"));
+        let cause = r.cause.unwrap();
+        assert_eq!(cause.cause, "Could not sync \"Daily/locked.md\"");
+        assert!(cause.excerpt.ends_with("permission denied"), "{cause:?}");
+
+        for (file, reason) in [
+            ("Error 401 notes.md", "open /v/Error 401 notes.md: permission denied"),
+            (
+                "Error 401/a.md",
+                "open C:\\v\\Error 401\\a.md: The process cannot access the file because it is being used by another process.",
+            ),
+            // The file is gone, not the vault's folder.
+            ("a.md", "path/not_found/.."),
+            ("a.md", "object not found"),
+        ] {
+            let r = lost(Some(file), reason);
+            assert_eq!(id(&r), (Outcome::NeedsResync, "file_failed"), "{reason}");
+            assert_eq!(r.cause.unwrap().excerpt, reason);
+        }
+    }
+
+    #[test]
+    fn a_name_the_provider_refuses_is_explained() {
+        // From a user's run: Word was open, and Dropbox refuses the name of its lock file.
+        let r = c("dropbox-name.log", Termination::Exited(7));
+        assert_eq!(id(&r), (Outcome::NeedsResync, "name_refused"));
+        let cause = r.cause.unwrap();
+        assert!(cause.cause.contains("\"Daily/~$report.docx\""), "{cause:?}");
+        assert!(cause.excerpt.ends_with("path/disallowed_name"));
+        assert!(cause.fixes[0].starts_with("Rename"));
+        // The name alone does not make it a refused name.
+        let r = lost(
+            Some("disallowed_name.md"),
+            "open /v/disallowed_name.md: denied",
+        );
+        assert_eq!(id(&r), (Outcome::NeedsResync, "file_failed"));
+    }
+
+    #[test]
+    fn account_problems_during_transfers_keep_their_outcome() {
+        for (reason, outcome, rule) in [
+            (
+                "Put \"https://content.dropboxapi.com/a.md\": dial tcp: no such host",
+                Outcome::TransientError,
+                "network",
+            ),
+            (
+                "upload failed: path/insufficient_space/..",
+                Outcome::QuotaExceeded,
+                "quota",
+            ),
+            (
+                "too_many_requests/..",
+                Outcome::TransientError,
+                "rate_limit",
+            ),
+            ("invalid_access_token/..", Outcome::AuthError, "auth"),
+        ] {
+            for file in ["a.md", "Daily/today.md", "n"] {
+                assert_eq!(id(&lost(Some(file), reason)), (outcome, rule), "{file}");
+            }
+        }
+    }
+
+    #[test]
+    fn failed_resync_and_unknown_reasons() {
+        // A resync ends with the same closing line whatever stopped it, listing included.
+        let r = lost(None, "couldn't fetch token: invalid_grant");
+        assert_eq!(id(&r), (Outcome::AuthError, "auth"));
+        let r = lost(None, "directory not found");
+        assert_eq!(id(&r), (Outcome::ConfigError, "config_not_found"));
+        // An empty side during a resync is still a safety stop.
+        let r = lost(None, "empty current Path1 listing: x.lst");
+        assert_eq!(id(&r), (Outcome::SafetyStop, "safety_empty_listing"));
+        let r = lost(
+            None,
+            "path1 and path2 are out of sync, run --resync to recover",
+        );
+        assert_eq!(id(&r), (Outcome::NeedsResync, "needs_resync"));
+        assert!(r.cause.unwrap().excerpt.contains("out of sync"));
+    }
+
+    #[test]
+    fn a_remote_that_cannot_be_listed_is_not_a_file() {
+        let mut a = Accumulator::default();
+        let reason = "couldn't list files: dial tcp 127.0.0.1:1: connect: connection refused";
+        let mut v: serde_json::Value = serde_json::from_str(&line(
+            "error",
+            Some("Dropbox root 'Obsidian/Vault'"),
+            &format!("error reading source root directory: {reason}"),
+        ))
+        .unwrap();
+        v["objectType"] = "*dropbox.Fs".into();
+        a.push(&parse(&v.to_string()));
+        a.push(&parse(&line(
+            "error",
+            None,
+            &format!("Bisync critical error: {reason}"),
+        )));
+        assert_eq!(a.critical.unwrap().file, None);
     }
 
     #[test]
