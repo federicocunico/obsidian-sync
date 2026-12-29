@@ -3,6 +3,7 @@
 //! is repeated without that file. Kept in memory: after a restart the file is simply tried again.
 
 use std::collections::{BTreeMap, HashMap};
+use std::io::Read;
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
@@ -48,6 +49,13 @@ fn stamp(p: &Path) -> Option<(u64, SystemTime)> {
     Some((m.len(), m.modified().ok()?))
 }
 
+/// Opening is not enough: on Windows a program can lock the content of a file that still opens.
+/// Only the start is read, which is where whole-file locks and lost disk blocks show up.
+fn readable(p: &Path) -> bool {
+    let start = std::fs::File::open(p).map(|f| f.take(1 << 20));
+    start.is_ok_and(|mut f| std::io::copy(&mut f, &mut std::io::sink()).is_ok())
+}
+
 fn worth_trying(e: &Entry, file: &Path, now: Instant) -> bool {
     let current = stamp(file);
     if e.stamp.is_some() && current.is_none() {
@@ -55,7 +63,7 @@ fn worth_trying(e: &Entry, file: &Path, now: Instant) -> bool {
     }
     match e.why {
         Why::Refused => false,
-        Why::Unreadable => std::fs::File::open(file).is_ok(),
+        Why::Unreadable => readable(file),
         Why::Other => current != e.stamp || now.saturating_duration_since(e.since) >= RETRY_AFTER,
     }
 }
@@ -97,7 +105,7 @@ impl Skips {
                     "not synced: the cloud provider does not accept this name. Rename it to sync it."
                         .to_string(),
                 )
-            } else if local.exists() && std::fs::File::open(&local).is_err() {
+            } else if local.exists() && !readable(&local) {
                 (
                     Why::Unreadable,
                     "not synced: another program is using it, or it cannot be read. It syncs by itself once it can be read."
@@ -186,20 +194,30 @@ mod tests {
         assert!(s.current_at("v", d.path(), later).is_empty());
     }
 
-    #[cfg(unix)]
     #[test]
     fn unreadable_files_come_back_when_readable() {
-        use std::os::unix::fs::PermissionsExt;
         let d = tempfile::tempdir().unwrap();
         let f = d.path().join("a.md");
         std::fs::write(&f, "1").unwrap();
-        let mode = |m| std::fs::set_permissions(&f, std::fs::Permissions::from_mode(m)).unwrap();
+        #[cfg(unix)]
+        let mode = |m| {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(m)).unwrap()
+        };
+        #[cfg(unix)]
         mode(0o000);
+        #[cfg(windows)]
+        let lock = std::fs::File::open(&f).unwrap();
+        #[cfg(windows)]
+        lock.lock().unwrap();
         let s = Skips::default();
         s.add("v", d.path(), &[failed("a.md", "permission denied")]);
         let later = Instant::now() + RETRY_AFTER * 3;
         assert_eq!(paths(&s.current_at("v", d.path(), later)), ["a.md"]);
+        #[cfg(unix)]
         mode(0o644);
+        #[cfg(windows)]
+        drop(lock);
         assert!(s.current_at("v", d.path(), Instant::now()).is_empty());
     }
 }

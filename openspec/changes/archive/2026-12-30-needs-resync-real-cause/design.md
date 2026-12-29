@@ -116,7 +116,7 @@ For the same reason, such a run is labelled "Did not finish" and not "Resync req
 - **[A synced note, left out and then deleted here]** It is no longer in the baseline, so it comes back from the cloud. → Never the loss of a note. Accepted.
 - **[Leaving out a file hides a problem]** → One notification, the badge "1 file not synced" for as long as it lasts, and the reason on the vault's page and in the log.
 - **[A file that never syncs]** With an unknown error it costs up to three runs an hour. → Accepted.
-- **[Windows]** A file is considered readable when it can be opened for reading, which is what rclone does. → The integration tests use an exclusive open on Windows, and run in CI.
+- **[Windows]** A file can open and still have its content locked, so "readable" means that its start can be read. A lock further on is not noticed: the file is tried again at every sync. → Rare, and the vault keeps syncing. The integration tests lock the content and not the open, because on GitHub's runners (administrator) rclone was seen copying a file that another process had opened exclusively.
 - **[Extra conflict copies after a network or quota failure]** Those retry at the normal interval, so a note uploaded by the failed run and edited before the next sync gets conflict copies. → No data is lost, and interrupted runs already behave this way. Before this change these vaults were paused, against the "Quota exhausted mid-sync" scenario.
 - **[Restored baseline is one sync older]** A file deleted since then on one side may come back. → Same as a resync, and never a lost edit.
 - **[rclone changes its wording]** → The captured fixture and the integration test fail on an rclone bump. If only the critical line changes, the result is the generic cause, as today.

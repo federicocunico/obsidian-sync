@@ -15,7 +15,7 @@
 - [x] 2.3 Always exclude `~$*` outside the filters file (D3b); verify with the bundled rclone on a baseline created without it
 - [x] 2.4 One plain sync after a successful resync; verify that a file failure right after the first resync does not pause the vault
 - [x] 2.5 Automatic resume after an hour and at start (D3c); verify with coordinator tests, also for a pause saved by an earlier version and for a missing baseline
-- [x] 2.6 Integration tests with the bundled rclone (Unix permissions, exclusive open on Windows): a file that stays unreadable, a file unlocked after the first failure, an already synced note left out and brought back. Verify with `cargo test --features integration`
+- [x] 2.6 Integration tests with the bundled rclone (Unix permissions, a content lock on Windows): a file that stays unreadable, a file unlocked after the first failure, an already synced note left out and brought back. Verify with `cargo test --features integration`
 
 ## 3. Recovery screen
 

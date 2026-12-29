@@ -155,8 +155,9 @@ fn files(p: &Path) -> Vec<String> {
     v
 }
 
-/// Keeps a file unreadable for other processes until dropped: no read permission on Unix, an
-/// exclusive open on Windows (what a program that locks a note does).
+/// Keeps a file unreadable for other processes until dropped: no read permission on Unix, a lock
+/// on its content on Windows. Not an exclusive open: rclone reads such a file anyway when it runs
+/// as administrator, as on GitHub's runners.
 struct Locked {
     #[cfg(windows)]
     _file: std::fs::File,
@@ -166,10 +167,10 @@ struct Locked {
 
 impl Locked {
     #[cfg(windows)]
+    #[allow(clippy::incompatible_msrv)] // `File::lock` is newer than the app's Rust: tests only.
     fn new(path: PathBuf) -> Self {
-        use std::os::windows::fs::OpenOptionsExt;
-        let mut o = std::fs::OpenOptions::new();
-        let _file = o.read(true).share_mode(0).open(path).unwrap();
+        let _file = std::fs::File::open(path).unwrap();
+        _file.lock().unwrap();
         Locked { _file }
     }
     #[cfg(unix)]
