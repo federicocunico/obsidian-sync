@@ -5,13 +5,15 @@ companion app for [Obsidian](https://obsidian.md). Obsidian is a trademark of Dy
 
 Keep your Obsidian vaults in **your own cloud** (Dropbox, OneDrive, Google Drive or MEGA) and
 open them in Obsidian, always in sync. For **Windows 10/11** and **Macs with Apple Silicon**
-(M1 and later).
+(M1 and later). Vaults kept in Dropbox also open [on your phone](#on-your-phone), without
+Obsidian.
 
 ![The vault library: your vaults in groups, each with its sync state](docs/screenshots/library-grid.png)
 
 - [Install](#install)
 - [How it works](#how-it-works)
 - [Everyday use](#everyday-use)
+- [On your phone](#on-your-phone)
 - [Accounts](#accounts)
 - [Privacy](#privacy)
 - [Troubleshooting](#troubleshooting)
@@ -164,6 +166,48 @@ ready** and you get one notification. Nothing is installed without you:
 Use **Quit** from the icon next to the clock. If Obsidian is open, the app syncs it one last
 time first (up to a minute: "Finishing sync…"). Closing the window only hides it.
 
+## On your phone
+
+The phone app reads and edits the notes of your vaults on **iPhone and iPad (iOS 17 or later)** and
+**Android**. Obsidian does not have to be installed. It works with **Dropbox** only: a vault kept in
+OneDrive, Google Drive or MEGA does not open there.
+
+It is a web app that you add to the Home Screen:
+
+- **iPhone and iPad:** open **https://obsidian-manager-kappa.vercel.app** in Safari, tap **Share**, then **Add to Home Screen**. Open
+  Obsidian Manager from the Home Screen: the login appears only there, because Safari may delete
+  what a website stores.
+- **Android:** open the same address in Chrome, and tap **Install the app**.
+
+Then:
+
+1. Tap **Connect Dropbox** and log in. If the phone does not come back to the app after the login,
+   use **Log in with a code**: Dropbox shows a code that you paste in the app.
+2. Tap **Add a vault** and choose one. The app shows how many files it has and how large it is, then
+   downloads all of it, attachments included. Notes come first. Keep the app open during the first
+   download: it stops when you leave the app, and continues when you return.
+
+From then on the vault opens without a connection too. The app shows links between notes, images,
+audio, video, PDFs, tables, tasks, callouts, math and properties. It does not run Obsidian plugins,
+and shows no canvas, Bases or graph.
+
+- **Editing:** open a note and tap **Edit**. What you type is saved on the phone at once and
+  uploaded within seconds. Without a connection the note says *Not uploaded yet*, and is uploaded the
+  next time the app is open and online.
+- **When it syncs:** when you open the app, after each edit, and every minute while it is open. A
+  phone does not let a web app sync in the background, so open the app before you go offline.
+- **When a note changed in two places:** both versions are kept, as on the computer. The phone's
+  version becomes `note.conflict1.md`. The app shows the differences and lets you choose, and the
+  computer lists the conflict too.
+- **Do not edit the same note on the phone and on a computer in the same moments.** A computer that
+  is syncing exactly while the phone uploads can overwrite the phone's version. Dropbox keeps it: on
+  dropbox.com open the file's **Version history**.
+- **Removing the app** from the phone deletes its copy of the notes, and any edit not uploaded yet.
+  Check in **Sync** that nothing is waiting.
+- **If you lose the phone:** on dropbox.com open **Settings → Connected apps** and disconnect
+  Obsidian Manager. The phone can no longer read or change your Dropbox, but the notes already on it
+  stay there, protected by the phone's lock. Your computers must log in again too.
+
 ## Accounts
 
 You can connect several accounts and open several vaults from each. The app checks every
@@ -240,7 +284,7 @@ An account that vaults still use cannot be disconnected: the app tells you which
 ## Privacy
 
 Obsidian Manager collects no data. Your logins stay on your computer, and your files go
-straight from your computer to your cloud provider. See [PRIVACY.md](PRIVACY.md).
+straight from your computer or phone to your cloud provider. See [PRIVACY.md](PRIVACY.md).
 
 ## Troubleshooting
 
@@ -274,6 +318,7 @@ straight from your computer to your cloud provider. See [PRIVACY.md](PRIVACY.md)
 - **Dropbox says "This app has reached its user limit":** the Dropbox app behind this build does
   not accept more users yet. Tell whoever gave you the app; the fix is on their side (see
   *Dropbox app setup* under "For developers"), and nothing needs reinstalling.
+- **On the phone, Dropbox shows "Invalid redirect_uri":** use **Log in with a code**.
 - **Logs:** **Activity & logs** in the app, or the folders below.
 
 <details>
@@ -320,6 +365,8 @@ The `Makefile` wraps everything; `make help` lists the targets:
 | `make build` | Release build for this machine, no installer |
 | `make installer` | `.dmg` (macOS) or `.exe`/`.msi` (Windows) into `installers/` (git-ignored, emptied first), then deletes the Rust build outputs in `src-tauri/target` (several GB; `KEEP_TARGET=1` keeps them) |
 | `make check` | The CI checks |
+| `make dev-mobile` | Run the phone web app at `http://localhost:1421` |
+| `make deploy-mobile` | Check the phone web app and publish it to Vercel |
 | `make screenshots` | Regenerate the README screenshots |
 | `make ci-status`, `ci-watch`, `ci-logs`, `release-status` | GitHub runs and releases |
 | `make release VERSION=X.Y.Z` | Tag and push a release |
@@ -346,7 +393,8 @@ Without `ONEDRIVE_CLIENT_ID` in the build environment, OneDrive is not offered.
 
 ```bash
 npm run build
-cd src-tauri && cargo fmt --check && cargo clippy --all-targets --features integration -- -D warnings && cargo test --features integration
+(cd src-tauri && cargo fmt --check && cargo clippy --all-targets --features integration -- -D warnings && cargo test --features integration)
+npm run build:mobile
 npm run typecheck && npm run lint && npm test
 ```
 
@@ -355,8 +403,10 @@ npm run typecheck && npm run lint && npm test
   files, vault deletion and the import from 0.1.
 - Classifier tests use rclone output captured from the pinned version in
   `src-tauri/tests/fixtures/rclone/`.
-- `src/contrast.test.ts` checks WCAG contrast of both themes and that every color in
-  `src/styles.css` is a theme token.
+- `src/contrast.test.ts` checks WCAG contrast of both themes and that every color of both apps is a
+  token of `src/tokens.css`.
+- The phone app's sync is tested against a simulated Dropbox (`mobile/src/demo/fakedropbox.ts`),
+  including 500 random histories of two devices in which no text may be lost.
 - End-to-end without a cloud account: in debug builds, `OM_E2E_REMOTE_ROOT=<folder>` turns every
   account into an rclone alias onto that local folder.
 
@@ -371,6 +421,9 @@ the production build drops it, and a test checks `dist/` for it. Query options: 
 Edge or Chrome (set `OM_BROWSER` to use another Chromium browser). Run it after a UI change that
 shows in the README; the shot list is at the top of `scripts/screenshots.mjs`.
 
+The phone app has its own demo: `make dev-mobile`, then `http://localhost:1421/?demo`
+(`demo=welcome`, `demo=offline` and `demo=conflict` start in those states, `theme=light|dark`).
+
 ### Architecture
 
 - **`src-tauri/src/`** (Rust backend)
@@ -383,9 +436,15 @@ shows in the README; the shot list is at the top of `scripts/screenshots.mjs`.
   - `library.rs` (vault rules), `deletion.rs` (vault deletion), `tray.rs`, `update_check.rs`,
     `commands.rs` (IPC).
 - **`src/`**: the TypeScript UI (no framework), `src/views/` per screen.
+- **`mobile/src/`**: the phone web app, also TypeScript without a framework. `dropbox/` (login and
+  API), `store/` (IndexedDB), `sync/`, `notes/` (Markdown, links, search), `ui/`, `sw/` (service
+  worker: offline start and vault files).
 - **`scripts/`**, **`.github/workflows/`**. The design and specs are in `openspec/`.
 
-All syncing is done by `rclone bisync`; the app never implements its own sync algorithm.
+On the computer all syncing is done by `rclone bisync`; the desktop app never implements its own
+sync algorithm. rclone cannot run in a browser, so the phone app follows Dropbox's change list and
+uploads a note only if it still has the revision the edit started from; otherwise it saves a
+conflict copy.
 
 ### Releases
 
@@ -419,6 +478,23 @@ make release VERSION=0.3.0    # or: git tag v0.3.0 && git push origin v0.3.0
   secret and no update-signing key. Installed apps notice the new version within a day and
   download it in the background.
 
+### Publishing the phone web app
+
+The phone app is a static site on Vercel, at https://obsidian-manager-kappa.vercel.app. It has no server code, no secret and no
+analytics. Pushes and tags do not publish it. With the [Vercel CLI](https://vercel.com/docs/cli)
+logged in:
+
+```bash
+vercel link          # once: choose the project obsidian-manager
+make deploy-mobile   # checks, builds and publishes
+```
+
+Phones download the new version in the background and offer an **Update** button. `vercel.json`
+holds the security headers: the page may run only its own scripts and connect only to Dropbox.
+
+To publish it at another address, add that address to the Dropbox app's redirect URIs (see below);
+`VITE_DROPBOX_APP_KEY` builds it with another Dropbox app.
+
 ### App registrations (Dropbox and Microsoft)
 
 Dropbox and OneDrive login use the project's own app registrations. They contain **no secret**:
@@ -435,8 +511,8 @@ registration locally: `DROPBOX_APP_KEY=… ONEDRIVE_CLIENT_ID=… npm run tauri 
 1. Open [dropbox.com/developers/apps/create](https://www.dropbox.com/developers/apps/create).
 2. **Scoped access**, access type **Full Dropbox**, name `Obsidian Manager` (the name cannot
    contain "Dropbox" and cannot be changed after production approval).
-3. **Settings**: under **OAuth 2 → Redirect URIs** add exactly `http://localhost:53682/`. If the
-   page shows **Allow public clients (Implicit Grant & PKCE)**, set it to **Allow**.
+3. **Settings**: under **OAuth 2 → Redirect URIs** add exactly `http://localhost:53682/`, and for
+   the phone app `https://obsidian-manager-kappa.vercel.app/` (with the final slash). If the page shows **Allow public clients (Implicit Grant & PKCE)**, set it to **Allow**.
 4. **Permissions**: enable `files.metadata.read`, `files.metadata.write`, `files.content.read`,
    `files.content.write` and `account_info.read`, then **Submit**.
 5. Copy the **App key** (not the secret) into `DROPBOX_APP_KEY` in `public_apps.rs` (or the
@@ -478,8 +554,8 @@ app is free and does not need a paid subscription.
 
 </details>
 
-Keep both developer accounts protected with two-step verification: whoever controls them can
-change the apps' redirect URIs.
+Keep both developer accounts, and the Vercel account, protected with two-step verification: whoever
+controls them can change the apps' redirect URIs or the phone app's code.
 
 Why Google has no ready-made client: rclone's shared Google client is being retired during 2026,
 and a client shared by all users would mean a secret built into the app.

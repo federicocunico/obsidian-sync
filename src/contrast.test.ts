@@ -2,7 +2,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-const css = readFileSync(new URL("./styles.css", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8").replace(/\r\n/g, "\n");
+const css = read("./tokens.css");
 
 function block(name: string): string {
   const m = css.match(new RegExp(`/\\* tokens:${name}:start \\*/([\\s\\S]*?)/\\* tokens:${name}:end \\*/`));
@@ -64,8 +65,8 @@ describe("theme tokens", () => {
     expect([...tokens("dark-forced")]).toEqual([...tokens("dark")]);
   });
 
-  it("no color outside the token blocks", () => {
-    const rest = css.replace(/\/\* tokens:([\w-]+):start \*\/[\s\S]*?\/\* tokens:\1:end \*\//g, "");
+  it.each(["./tokens.css", "./styles.css", "../mobile/src/styles.css"])("no color outside the token blocks: %s", (path) => {
+    const rest = read(path).replace(/\/\* tokens:([\w-]+):start \*\/[\s\S]*?\/\* tokens:\1:end \*\//g, "");
     expect(rest.match(/#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/g) ?? []).toEqual([]);
   });
 

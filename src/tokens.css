@@ -1,0 +1,131 @@
+/* Color tokens of both apps, desktop (src/styles.css) and phone (mobile/src/styles.css): teal
+   accent, neutral greys, light and dark. System fonts only: the CSPs allow no remote fonts.
+   Theme (appearance spec): no data-theme follows the OS; data-theme="light"|"dark" forces one.
+   Every color lives in these token blocks (src/contrast.test.ts checks contrast and that no
+   color appears elsewhere). The two dark blocks must stay identical (also checked). */
+/* tokens:light:start */
+:root {
+  --bg: #f6f7f8;
+  --surface: #ffffff;
+  --surface-2: #f1f3f5;
+  --fg: #15181c;
+  --fg-2: #3f4650;
+  --muted: #5b616b;
+  --border: #e2e5e8;
+  --border-strong: #d0d5da;
+  --accent: #0f766e;
+  --accent-hover: #115e59;
+  --accent-fg: #ffffff;
+  --accent-soft: #e3f3f1;
+  --accent-soft-fg: #0f4f49;
+  --ok-bg: #ddf4e7;
+  --ok-fg: #0d5c3a;
+  --warn-bg: #fff1dc;
+  --warn-fg: #7a3e00;
+  --warn-border: #f0c98a;
+  --warn-surface: #fff8ee;
+  --warn-solid: #b45309;
+  --on-warn-solid: #ffffff;
+  --error-bg: #fdecec;
+  --error-fg: #9a2a0a;
+  --danger-solid: #b42318;
+  --on-danger-solid: #ffffff;
+  --info-bg: #e1eefc;
+  --info-fg: #0b4a8c;
+  --sync: #1d6fd1;
+  --brand: #0f766e;
+  --on-brand: #ffffff;
+  --dropbox-bg: #e6f0ff;
+  --dropbox-fg: #1d4ed8;
+  --onedrive-bg: #e3f2fd;
+  --onedrive-fg: #0b5cad;
+  --shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+  --backdrop: rgba(15, 20, 25, 0.45);
+  --display: "Space Grotesk", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  color-scheme: light dark;
+}
+/* tokens:light:end */
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+@media (prefers-color-scheme: dark) {
+  /* tokens:dark:start */
+  :root:not([data-theme="light"]) {
+    --bg: #121416;
+    --surface: #1b1e21;
+    --surface-2: #24282c;
+    --fg: #e8eaed;
+    --fg-2: #c3c8ce;
+    --muted: #9aa1a9;
+    --border: #2d3237;
+    --border-strong: #3b4147;
+    --accent: #2dd4bf;
+    --accent-hover: #5eead4;
+    --accent-fg: #062a27;
+    --accent-soft: #123532;
+    --accent-soft-fg: #99f6e4;
+    --ok-bg: #12301f;
+    --ok-fg: #a7f3c4;
+    --warn-bg: #3a2c0c;
+    --warn-fg: #fcd98b;
+    --warn-border: #6b4f1a;
+    --warn-surface: #2a2212;
+    --warn-solid: #d97706;
+    --on-warn-solid: #1f1300;
+    --error-bg: #3b1515;
+    --error-fg: #fca5a5;
+    --danger-solid: #d32f2f;
+    --on-danger-solid: #ffffff;
+    --info-bg: #13263d;
+    --info-fg: #a9cdf5;
+    --sync: #60a5fa;
+    --brand: #0f766e;
+    --on-brand: #ffffff;
+    --dropbox-bg: #13263d;
+    --dropbox-fg: #a9cdf5;
+    --onedrive-bg: #10283a;
+    --onedrive-fg: #9fd0f5;
+    --shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+    --backdrop: rgba(0, 0, 0, 0.6);
+  }
+  /* tokens:dark:end */
+}
+/* tokens:dark-forced:start */
+:root[data-theme="dark"] {
+  --bg: #121416;
+  --surface: #1b1e21;
+  --surface-2: #24282c;
+  --fg: #e8eaed;
+  --fg-2: #c3c8ce;
+  --muted: #9aa1a9;
+  --border: #2d3237;
+  --border-strong: #3b4147;
+  --accent: #2dd4bf;
+  --accent-hover: #5eead4;
+  --accent-fg: #062a27;
+  --accent-soft: #123532;
+  --accent-soft-fg: #99f6e4;
+  --ok-bg: #12301f;
+  --ok-fg: #a7f3c4;
+  --warn-bg: #3a2c0c;
+  --warn-fg: #fcd98b;
+  --warn-border: #6b4f1a;
+  --warn-surface: #2a2212;
+  --warn-solid: #d97706;
+  --on-warn-solid: #1f1300;
+  --error-bg: #3b1515;
+  --error-fg: #fca5a5;
+  --danger-solid: #d32f2f;
+  --on-danger-solid: #ffffff;
+  --info-bg: #13263d;
+  --info-fg: #a9cdf5;
+  --sync: #60a5fa;
+  --brand: #0f766e;
+  --on-brand: #ffffff;
+  --dropbox-bg: #13263d;
+  --dropbox-fg: #a9cdf5;
+  --onedrive-bg: #10283a;
+  --onedrive-fg: #9fd0f5;
+  --shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+  --backdrop: rgba(0, 0, 0, 0.6);
+}
+/* tokens:dark-forced:end */

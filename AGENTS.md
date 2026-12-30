@@ -2,7 +2,7 @@
 
 ## Platforms and CI
 
-- Supported platforms: **Windows x64** and **macOS Apple Silicon (arm64)** only. Never add Intel
+- Desktop app platforms: **Windows x64** and **macOS Apple Silicon (arm64)** only. Never add Intel
   macOS (x86_64-apple-darwin) builds, runners (`macos-*-intel`, `macos-*-large`) or
   cross-compilation from Intel: not in CI, not in releases.
 - macOS jobs run on GitHub's arm64 runners (`macos-latest`) and are **best effort**: those
@@ -19,6 +19,15 @@
     release.
 - Shared steps are in reusable workflows: `.github/workflows/test.yml` (keep it equal to
   `make check`) and `.github/workflows/build.yml` (release build of one target).
+
+## Phone web app
+
+- `mobile/` is a static web app (PWA) for iPhone, iPad and Android, Dropbox only. It is not a native
+  app and has no server: never add functions, secrets or analytics to it.
+- It is published with `make deploy-mobile` (Vercel CLI, the user's account), never by a push and
+  never by a version tag: tags publish the desktop installers only.
+- It shares `src/tokens.css` and `src/dom.ts` with the desktop UI. Its npm packages must not reach
+  the desktop build.
 
 ## Local workflow
 

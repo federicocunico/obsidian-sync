@@ -50,6 +50,9 @@ jobs:
       - name: Build frontend (tauri-build embeds dist/)
         run: npm run build
 
+      - name: Build the phone web app
+        run: npm run build:mobile
+
       - name: cargo fmt
         working-directory: src-tauri
         run: cargo fmt --check

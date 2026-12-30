@@ -27,12 +27,13 @@ VERSION_ARG := $(if $(APP_VERSION),--config '{"version":"$(APP_VERSION)"}',)
 
 TAURI := npx tauri
 INSTALLERS := installers
+VERCEL ?= vercel
 
 # `make installer` deletes the Rust build outputs (src-tauri/target, several GB) once the
 # installers are copied out. Keep them for faster rebuilds: make installer KEEP_TARGET=1
 KEEP_TARGET ?=
 
-.PHONY: help setup deps rclone dev build installer screenshots check check-rust check-frontend test \
+.PHONY: help setup deps rclone dev build installer screenshots dev-mobile deploy-mobile check check-rust check-frontend test \
         fmt clean ci-status ci-watch ci-logs release-status release
 
 help: ## Show this help
@@ -81,6 +82,17 @@ installer: setup ## Installers for the local platform, copied to installers/ (ma
 screenshots: deps ## Regenerate the README screenshots (docs/screenshots/) from the demo mode, with Edge or Chrome
 	node scripts/screenshots.mjs
 
+# ---------------------------------------------------------------- phone web app
+
+dev-mobile: deps ## Run the phone web app on http://localhost:1421 (add /?demo for invented data)
+	npm run dev:mobile
+
+deploy-mobile: check-frontend ## Check and publish the phone web app to Vercel (needs `vercel login` and `vercel link`)
+	@command -v $(VERCEL) >/dev/null || { echo "Vercel CLI not found: npm i -g vercel, or make deploy-mobile VERCEL=/path/to/vercel"; exit 1; }
+	@test -f .vercel/project.json || { echo "No Vercel project linked: run '$(VERCEL) link' first"; exit 1; }
+	$(VERCEL) build --prod --yes
+	$(VERCEL) deploy --prebuilt --prod --yes
+
 # ---------------------------------------------------------------- checks (same as CI)
 
 check: check-rust check-frontend ## All checks run by CI
@@ -92,6 +104,7 @@ check-rust: setup
 	cd src-tauri && cargo test --features integration
 
 check-frontend: deps
+	npm run build:mobile
 	npm run typecheck
 	npm run lint
 	npm test
@@ -104,7 +117,7 @@ fmt: ## Format Rust code
 	cd src-tauri && cargo fmt
 
 clean: ## Remove build outputs and installers/ (keeps node_modules and rclone)
-	rm -rf dist src-tauri/target $(INSTALLERS)
+	rm -rf dist dist-mobile .vercel/output src-tauri/target $(INSTALLERS)
 
 # ---------------------------------------------------------------- GitHub
 

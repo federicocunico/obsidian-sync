@@ -16,7 +16,7 @@ export default defineConfig({
     emptyOutDir: true,
   },
   test: {
-    include: ["src/**/*.test.ts"],
+    include: ["src/**/*.test.ts", "mobile/**/*.test.ts"],
     environment: "node",
   },
 });
