@@ -174,7 +174,7 @@ OneDrive, Google Drive or MEGA does not open there.
 
 It is a web app that you add to the Home Screen:
 
-- **iPhone and iPad:** open **https://obsidian-manager-kappa.vercel.app** in Safari, tap **Share**, then **Add to Home Screen**. Open
+- **iPhone and iPad:** open **https://obsidian-manager-sync.vercel.app** in Safari, tap **Share**, then **Add to Home Screen**. Open
   Obsidian Manager from the Home Screen: the login appears only there, because Safari may delete
   what a website stores.
 - **Android:** open the same address in Chrome, and tap **Install the app**.
@@ -480,7 +480,7 @@ make release VERSION=0.3.0    # or: git tag v0.3.0 && git push origin v0.3.0
 
 ### Publishing the phone web app
 
-The phone app is a static site on Vercel, at https://obsidian-manager-kappa.vercel.app. It has no server code, no secret and no
+The phone app is a static site on Vercel, at https://obsidian-manager-sync.vercel.app. It has no server code, no secret and no
 analytics. Pushes and tags do not publish it. With the [Vercel CLI](https://vercel.com/docs/cli)
 logged in:
 
@@ -512,7 +512,7 @@ registration locally: `DROPBOX_APP_KEY=… ONEDRIVE_CLIENT_ID=… npm run tauri 
 2. **Scoped access**, access type **Full Dropbox**, name `Obsidian Manager` (the name cannot
    contain "Dropbox" and cannot be changed after production approval).
 3. **Settings**: under **OAuth 2 → Redirect URIs** add exactly `http://localhost:53682/`, and for
-   the phone app `https://obsidian-manager-kappa.vercel.app/` (with the final slash). If the page shows **Allow public clients (Implicit Grant & PKCE)**, set it to **Allow**.
+   the phone app `https://obsidian-manager-sync.vercel.app/` (with the final slash). If the page shows **Allow public clients (Implicit Grant & PKCE)**, set it to **Allow**.
 4. **Permissions**: enable `files.metadata.read`, `files.metadata.write`, `files.content.read`,
    `files.content.write` and `account_info.read`, then **Submit**.
 5. Copy the **App key** (not the secret) into `DROPBOX_APP_KEY` in `public_apps.rs` (or the
