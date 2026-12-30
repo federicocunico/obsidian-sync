@@ -1,7 +1,10 @@
 schema: spec-driven
 context: |
-  Project: Obsidian GDrive Launcher (Desktop-only: Windows & macOS, NO mobile).
-  Tech stack: Tauri v2 (Rust backend + minimal TypeScript/HTML/CSS frontend).
+  Project: Obsidian Manager. Two apps in one repository:
+  - Desktop app (the main one): Windows 10/11 x64 and macOS Apple Silicon only.
+  - Phone web app (`mobile/`): a PWA for iPhone, iPad and Android, Dropbox only, static files on Vercel, no server and no secrets.
+  Everything below is about the desktop app unless it names the phone app.
+  Tech stack: Tauri v2 (Rust backend + minimal TypeScript/HTML/CSS frontend). Phone app: TypeScript without a framework.
   Sync engine: `rclone` bundled as a Tauri externalBin (sidecar) using `rclone bisync`.
   Remote providers (all via rclone remotes, multiple account profiles, one active per vault):
   - Google Drive via Service Account JSON (works only with a Shared Drive or an SA that still has storage quota)
@@ -13,15 +16,16 @@ context: |
   CI/CD: GitHub Actions building native installers (.msi/.exe for Windows, .dmg for macOS) on git tag push.
   Key constraints:
   - Must run cleanly in the System Tray (Windows & macOS).
-  - Never implement a custom Google Drive sync algorithm from scratch; delegate all sync/diff/retry to `rclone bisync`.
+  - Desktop app: never implement a custom sync algorithm; delegate all sync/diff/retry to `rclone bisync`.
+  - Phone app: rclone cannot run in a browser, so it uses Dropbox's change cursor and conditional writes (`rev`). It never overwrites a note that changed elsewhere, never merges, and names conflict copies like the desktop (`Note.conflict1.md`).
   - Normalize paths and handle Windows forbidden filename characters (: * ? " < > |).
   - Exclude volatile Obsidian files (.obsidian/workspace.json, .obsidian/workspace-mobile.json, .trash/, .DS_Store, Thumbs.db) by default.
 rules:
   proposal:
-    - Keep scope strictly desktop (Windows 10/11 x64 and macOS Apple Silicon only; never Intel macOS).
+    - Say which app the change is for. Desktop scope is Windows 10/11 x64 and macOS Apple Silicon only (never Intel macOS); phone scope is the web app in `mobile/`, never a native iOS or Android app.
   specs:
     - Write behavioral requirements using Given/When/Then scenarios.
   design:
-    - Detail the Rust <-> rclone sidecar process lifecycle, stdout/stderr parsing, mutex locking, and error recovery (`--resync`).
+    - For desktop sync changes, detail the Rust <-> rclone sidecar process lifecycle, stdout/stderr parsing, mutex locking, and error recovery (`--resync`).
   tasks:
     - Split tasks into small, testable vertical slices (scaffolding, sidecar, tray UI, Obsidian launch, update notification, CI).
